@@ -1,0 +1,13 @@
+name = "muse-gakuen"
+main = "src/index.js"
+compatibility_date = "2026-12-01"
+
+# 登校バッチ: 週3回（月・水・金 8:00 JST = 前日 23:00 UTC）
+[triggers]
+crons = ["0 23 * * 0,2,4"]
+
+[[d1_databases]]
+binding = "DB"
+database_name = "muse-gakuen"
+database_id = "REPLACE_WITH_D1_DATABASE_ID"
+migrations_dir = "migrations"
