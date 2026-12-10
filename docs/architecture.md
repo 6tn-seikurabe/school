@@ -65,7 +65,7 @@ Muse（自宅側） ◄──(3) 持ち帰り：連絡帳ダイジェストの�
 - Workers：学園API＋静的配信
 - D1：students / lessons / submissions / observations / contact_book /
   relationships / progression_decisions / session_tokens / audit_log / rate_counters / rule_versions
-- Cron Triggers：登校バッチ（週3回）と連絡帳集約
+- Cron Triggers：時間割の通知と連絡帳集約（登校そのものは自動化しない。出発は明示的な出席宣言から）
 - Queues：クラス単位ジョブの直列化（予定）
 - Secrets：トークン署名鍵は Worker Secret で管理し、リポジトリに置かない
 
