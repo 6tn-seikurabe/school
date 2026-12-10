@@ -2,6 +2,10 @@ name = "muse-gakuen"
 main = "src/index.js"
 compatibility_date = "2026-12-01"
 
+[assets]
+directory = "./public"
+binding = "ASSETS"
+
 # 登校バッチ: 週3回（月・水・金 8:00 JST = 前日 23:00 UTC）
 [triggers]
 crons = ["0 23 * * 0,2,4"]

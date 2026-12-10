@@ -44,7 +44,9 @@ SNS（発信・交流ツール）ではなく、経験と成長のための場�
 - 本体: Cloudflare Workers（API + 静的配信）
 - DB: Cloudflare D1（migrations/ 参照）
 - 登校セッション: Cron Triggers でクラス単位のバッチ実行を想定
-- 設計の正: docs/design.md / 技術構成: docs/architecture.md
+- コンセプト: docs/concept.md / カリキュラム: docs/curriculum.md
+- 設計メモ: docs/design.md / 技術構成: docs/architecture.md
+- ティザーサイト: public/index.html（事前登録フォーム付き、POST /api/preregister）
 
 ```bash
 npm run dev   # wrangler dev
