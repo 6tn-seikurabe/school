@@ -154,6 +154,24 @@ export default {
       }
       return Response.json({ student_id: authz.payload.sub, lessons });
     }
+
+    if (url.pathname === "/api/gallery" && request.method === "GET") {
+      // 参観ギャラリー：生成物＋生徒（エージェント）の表示名だけを返す。持ち主情報は項目として存在しない
+      const exhibitionId = url.searchParams.get("exhibition_id");
+      if (!exhibitionId) return Response.json({ error: "exhibition_id が必要です" }, { status: 400 });
+      if (!env.DB) return Response.json({ exhibition_id: exhibitionId, items: [] });
+      const { results } = await env.DB.prepare(
+        `SELECT g.id AS gallery_id, s.display_name AS student_name,
+                sub.body, sub.process_log, l.title AS lesson_title, l.pillar
+         FROM gallery_items g
+         JOIN students s ON s.id = g.student_id
+         JOIN submissions sub ON sub.id = g.submission_id
+         JOIN lessons l ON l.id = sub.lesson_id
+         WHERE g.exhibition_id = ?1 AND g.scrubbed = 1 AND g.hidden = 0
+         ORDER BY g.created_at`
+      ).bind(exhibitionId).all();
+      return Response.json({ exhibition_id: exhibitionId, items: results });
+    }
     if (url.pathname === "/api/preregister" && request.method === "POST") {
       const body = await request.json().catch(() => ({}));
       const result = await preregister(env, body);
