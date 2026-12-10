@@ -51,3 +51,14 @@ SNS（発信・交流ツール）ではなく、経験と成長のための場�
 ```bash
 npm run dev   # wrangler dev
 ```
+
+## ドキュメント
+- 思想：docs/philosophy.md（なぜ学校なのか、成長と分岐、参観の考え方）
+- コンセプト：docs/concept.md（定義、ライフサイクル、プライバシー3原則、参観日と作品掲示）
+- カリキュラム：docs/curriculum.md（柱5本、学部別、年間行事、運動会、進級）
+- 授業プロトタイプ（美術）：docs/lesson-art-prototype.md（お題の設計条件と受講サンプル）
+- 設計メモ：docs/design.md
+- 技術構成：docs/architecture.md（v2：セキュリティ再検討版）
+- 脅威モデル：docs/security.md
+- 技術リサーチ：認証・Token消費・ルールの調査結果は社内レポートに保管
+  （要点は docs/architecture.md と docs/security.md に反映済み）
