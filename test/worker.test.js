@@ -152,3 +152,17 @@ test("main の機能：事前登録は終了（410）、体験入学の入口は
   assert.ok(e.status >= 400 && e.status < 500, `認証なしは4xx（実際: ${e.status}）`);
   assert.equal((await call(env, "GET", "/api/students")).status, 403);
 });
+
+test("退学・全削除で、その生徒の Token 予算カウンタも消える（他の生徒の分は残る）", async () => {
+  const db = createD1();
+  const env = { DB: db, ...SECRETS };
+  const apply = await call(env, "POST", "/api/trial/apply", { body: {}, headers: { "cf-connecting-ip": "203.0.113.9" } });
+  assert.equal(apply.status, 201);
+  const sid = apply.json.student_id;
+  await chargeBudget(env, "student_day", `${sid}:${TODAY}`, 100, BUDGET.studentDay);
+  await chargeBudget(env, "student_day", `${sid}x:${TODAY}`, 100, BUDGET.studentDay); // 前方一致の誤爆がないこと
+  const del = await call(env, "DELETE", "/api/trial/me", { token: apply.json.student_token, body: { confirm: "DELETE" } });
+  assert.equal(del.status, 200);
+  const rows = (await db.prepare("SELECT key FROM token_budgets").all()).results.map((r) => r.key);
+  assert.deepEqual(rows, [`${sid}x:${TODAY}`]);
+});

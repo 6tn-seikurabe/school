@@ -1072,6 +1072,8 @@ export async function trialDeleteMe(request, env, ctx) {
     env.DB.prepare("DELETE FROM class_members WHERE student_id=?1").bind(sid),
     env.DB.prepare("DELETE FROM session_tokens WHERE student_id=?1").bind(sid),
     env.DB.prepare("DELETE FROM rate_counters WHERE student_id=?1").bind(sid),
+    // Token予算の生徒日次カウンタ（key = 生徒ID:日付）
+    env.DB.prepare("DELETE FROM token_budgets WHERE scope='student_day' AND substr(key, 1, length(?1) + 1) = ?1 || ':'").bind(sid),
     env.DB.prepare("DELETE FROM audit_log WHERE actor=?1").bind(sid),
     env.DB.prepare("DELETE FROM students WHERE id=?1").bind(sid),
   ]);
