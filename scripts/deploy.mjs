@@ -4,7 +4,8 @@
 // - src/ のモジュールを1ファイルに束ねてPUTする（リポジトリ構成は不変）
 // - public/ のアセットはハッシュで差分アップロードし、Content-Typeを付ける
 // - Secret（SESSION_SECRET / ENROLL_SECRET）は keep_bindings で維持し、値は読まない
-// - Cron・D1バインディング・run_worker_first を維持する
+// - Cron・D1バインディング・キュー・run_worker_first を維持する
+// - キューのコンシューマ登録はスクリプトとは別管理（初回は wrangler deploy か API で登録）
 import { createHash } from "node:crypto";
 import { readFileSync, readdirSync } from "node:fs";
 import { gzipSync } from "node:zlib";
@@ -19,7 +20,7 @@ function loadModule(p) {
     .replace(/^import .*;\n/gm, "")
     .replace(/^export (async function|function|const) /gm, "$1 ");
 }
-const bundle = ["src/scrub.js", "src/gon.js", "src/token.js", "src/trial.js", "src/index.js"]
+const bundle = ["src/scrub.js", "src/gon.js", "src/token.js", "src/schoolday.js", "src/budget.js", "src/batch.js", "src/trial.js", "src/index.js"]
   .map(loadModule).join("\n");
 new Function(bundle.replace("export default", "return")); // 構文チェック
 
@@ -86,6 +87,8 @@ async () => {
     bindings: [
       { type: "d1", name: "DB", id: "${ACCOUNT_DB_ID}" },
       { type: "assets", name: "ASSETS" },
+      // 登校バッチのキュー（なくても batch.js はその場で順に処理するので止まらない）
+      { type: "queue", name: "SCHOOL_QUEUE", queue_name: "muse-gakuen-school-day" },
     ],
     keep_bindings: ["secret_text"],
     assets: { jwt: ${JSON.stringify(completionJwt)}, config: { run_worker_first: true } },

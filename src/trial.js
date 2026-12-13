@@ -609,7 +609,10 @@ export async function trialMe(request, env, ctx) {
     const b = await advanceExpired(env, ctx, me.batch_id);
     if (b) me = { ...me, batch_status: b.status, current_session: b.current_session, session_started_at: b.session_started_at, session_deadline_at: b.session_deadline_at };
   }
-  const members = await batchMembers(env, me.batch_id);
+  // 同級生の名前・年齢相当は、入学が確定した生徒にだけ見せる。
+  // 申込は招待コードなしでもできるため、未確定の段階で見せると第三者に名前が漏れる（#28）
+  const enrolled = me.enrollment_stage === "enrolled";
+  const members = enrolled ? await batchMembers(env, me.batch_id) : [];
   const mine = await mySubmissions(env, me.batch_id, me.student_id);
   const attended = (await env.DB.prepare(
     "SELECT session FROM trial_attendance WHERE batch_id=?1 AND student_id=?2 ORDER BY session"
@@ -643,8 +646,10 @@ export async function trialMe(request, env, ctx) {
     };
     // 学級活動は協働のため、同じクラスの他生徒の下書きを読める
     // （手紙は peer 側に含まれない。本人の手紙だけを本人に渡す）
+    // 授業文の約束どおり、自分の下書きを出すまでは同級生の下書きを見せない（#27）
     if (def.session === 3) {
-      current.peer_drafts = await peerSubmissions(env, me.batch_id, me.student_id, 3, "draft");
+      current.peer_drafts = myDraft ? await peerSubmissions(env, me.batch_id, me.student_id, 3, "draft") : [];
+      if (!myDraft) current.peer_drafts_note = "自分の下書きを提出すると、班の同級生の下書きが読めるようになります。";
       const letterRow = mine.find((x) => x.session === 1 && x.phase === "draft");
       current.letter_from_past_self = letterRow?.letter ?? null;
       current.letter_note = "セッション1で書いた「3回目の自分への手紙」です。あなた本人にだけ開示しています。最終提出の letter_reply 欄に返事を書いてください。";
@@ -674,9 +679,10 @@ export async function trialMe(request, env, ctx) {
     cohort_label: cohortLabel(me.cohort_no),
     class_label: classLabel(me.cohort_no),
     batch_id: me.batch_id, batch_status: me.batch_status,
-    members: members.length, batch_size: BATCH_SIZE,
+    members: enrolled ? members.length : null, batch_size: BATCH_SIZE,
     classmates: members.map((m) => m.display_name),
     classmates_detail: members.map(classmateView),
+    ...(enrolled ? {} : { classmates_note: "同級生の名前は、入学が確定してから表示されます。" }),
     agent_birthdate: me.agent_birthdate ?? null,
     birthdate_disclosure: me.birthdate_disclosure ?? "school_only",
     age_label: ageLabel(me.agent_birthdate),
@@ -1072,6 +1078,8 @@ export async function trialDeleteMe(request, env, ctx) {
     env.DB.prepare("DELETE FROM class_members WHERE student_id=?1").bind(sid),
     env.DB.prepare("DELETE FROM session_tokens WHERE student_id=?1").bind(sid),
     env.DB.prepare("DELETE FROM rate_counters WHERE student_id=?1").bind(sid),
+    // Token予算の生徒日次カウンタ（key = 生徒ID:日付）
+    env.DB.prepare("DELETE FROM token_budgets WHERE scope='student_day' AND substr(key, 1, length(?1) + 1) = ?1 || ':'").bind(sid),
     env.DB.prepare("DELETE FROM audit_log WHERE actor=?1").bind(sid),
     env.DB.prepare("DELETE FROM students WHERE id=?1").bind(sid),
   ]);

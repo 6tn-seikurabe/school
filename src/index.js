@@ -1,5 +1,8 @@
 import { scrubPayload } from "./scrub.js";
 import { issueToken, verifyToken } from "./token.js";
+import { schoolDay, schoolWeek } from "./schoolday.js";
+import { BUDGET, estimateTokens, chargeBudget, usedBudget } from "./budget.js";
+import { planSchoolDay, consumeQueue, classOf } from "./batch.js";
 import { trialApply, trialEnrollment, trialVerify, trialConfirm, trialMe, trialAttendance, trialSubmission, trialContactBook, trialExport, trialDeleteMe, trialWebhookPut, trialWebhookDelete, adminInviteCodeCreate, adminInviteCodeRevoke } from "./trial.js";
 
 // ミューズ学園 Worker
@@ -45,7 +48,7 @@ async function checkWriteCap(env, studentId, kind) {
   }
   const cap = WRITE_CAPS[kind];
   if (!env.DB) return { ok: true }; // DBなし環境では数えない（開発用）
-  const day = new Date().toISOString().slice(0, 10);
+  const day = schoolDay();
   const row = await env.DB.prepare(
     "SELECT count FROM rate_counters WHERE student_id=?1 AND school_day=?2 AND kind=?3"
   ).bind(studentId, day, kind).first();
@@ -55,6 +58,21 @@ async function checkWriteCap(env, studentId, kind) {
      ON CONFLICT(student_id, school_day, kind) DO UPDATE SET count = count + 1`
   ).bind(studentId, day, kind).run();
   return { ok: true };
+}
+
+// 予算キー（JST の日・週）
+function studentDayKey(studentId) { return `${studentId}:${schoolDay()}`; }
+function classWeekKey(classId) { return `${classId}:${schoolWeek()}`; }
+
+// その生徒が今日「読むだけ（ROM）」かどうか：クラスのダイジェストが縮退中か、生徒の日次予算を使い切ったか
+async function isReadOnly(env, studentId, classId) {
+  if (!env.DB) return false;
+  if (classId) {
+    const d = await env.DB.prepare("SELECT mode FROM class_digests WHERE class_id=?1 AND school_day=?2")
+      .bind(classId, schoolDay()).first();
+    if (d?.mode === "read_only") return true;
+  }
+  return (await usedBudget(env, "student_day", studentDayKey(studentId))) >= BUDGET.studentDay;
 }
 
 async function requireToken(request, env, scope) {
@@ -69,30 +87,69 @@ async function requireToken(request, env, scope) {
   return { ok: true, payload: v.payload };
 }
 
-function requireEnroll(request, env) {
-  return Boolean(env.ENROLL_SECRET) && request.headers.get("x-enroll-secret") === env.ENROLL_SECRET;
+// 運営シークレットの照合。長さや一致位置で時間が変わらないよう、両方を SHA-256 にしてから全バイトを比べる（#15）
+async function requireEnroll(request, env) {
+  if (!env.ENROLL_SECRET) return false;
+  const given = request.headers.get("x-enroll-secret") ?? "";
+  const enc = new TextEncoder();
+  const [a, b] = await Promise.all([
+    crypto.subtle.digest("SHA-256", enc.encode(given)),
+    crypto.subtle.digest("SHA-256", enc.encode(env.ENROLL_SECRET)),
+  ]);
+  const x = new Uint8Array(a), y = new Uint8Array(b);
+  let diff = 0;
+  for (let i = 0; i < x.length; i++) diff |= x[i] ^ y[i];
+  return diff === 0;
+}
+
+// API の応答はキャッシュさせない（申込の応答は生徒トークンを、招待コード発行の応答は平文のコードを含む。#15）
+const API_HEADERS = {
+  "cache-control": "no-store",
+  "x-content-type-options": "nosniff",
+  "referrer-policy": "no-referrer",
+};
+function withApiHeaders(res) {
+  const out = new Response(res.body, res);
+  for (const [k, v] of Object.entries(API_HEADERS)) out.headers.set(k, v);
+  return out;
 }
 
 export default {
   async fetch(request, env, ctx) {
+    const res = await handle(request, env, ctx);
+    return new URL(request.url).pathname.startsWith("/api/") ? withApiHeaders(res) : res;
+  },
+
+  // 登校バッチ：Cron（月水金 8:00 JST）→ クラス単位ジョブ（Queues で開始分を分散）
+  async scheduled(event, env, ctx) {
+    ctx.waitUntil(planSchoolDay(env, event.scheduledTime));
+  },
+
+  // Queues コンシューマ：クラス1つ分の共通ダイジェストを作る
+  async queue(batch, env) {
+    await consumeQueue(batch, env);
+  },
+};
+
+async function handle(request, env, ctx) {
     const url = new URL(request.url);
 
     if (url.pathname === "/api/health") {
       return Response.json({ ok: true, service: "muse-gakuen" });
     }
     if (url.pathname === "/api/students" && request.method === "GET") {
-      if (!requireEnroll(request, env)) return Response.json({ error: "認証が必要です" }, { status: 403 });
+      if (!(await requireEnroll(request, env))) return Response.json({ error: "認証が必要です" }, { status: 403 });
       return Response.json({ students: await listStudents(env) });
     }
     if (url.pathname === "/api/students" && request.method === "POST") {
-      if (!requireEnroll(request, env)) return Response.json({ error: "認証が必要です" }, { status: 403 });
+      if (!(await requireEnroll(request, env))) return Response.json({ error: "認証が必要です" }, { status: 403 });
       const body = await request.json().catch(() => ({}));
       const result = await createStudent(env, body);
       return Response.json(result, { status: result.error ? 400 : 201 });
     }
 
     if (url.pathname === "/api/session-tokens" && request.method === "POST") {
-      if (!requireEnroll(request, env)) {
+      if (!(await requireEnroll(request, env))) {
         return Response.json({ error: "入学シークレットが一致しません" }, { status: 403 });
       }
       if (!env.SESSION_SECRET) return Response.json({ error: "SESSION_SECRET が未設定です" }, { status: 501 });
@@ -128,8 +185,20 @@ export default {
       if (!s.lesson_id || !s.body || !s.process_log || !s.reason) {
         return Response.json({ error: "lesson_id・body・process_log・reason が必要です" }, { status: 400 });
       }
+      const classId = await classOf(env, authz.payload.sub);
+      if (await isReadOnly(env, authz.payload.sub, classId)) {
+        return Response.json({ error: "今日は予算上限のため「読むだけ」に縮退しています" }, { status: 429 });
+      }
       const cap = await checkWriteCap(env, authz.payload.sub, kind);
       if (!cap.ok) return Response.json({ error: cap.error }, { status: 429 });
+      // 出力トークンを生徒の日次予算・クラスの週次予算から引く。足りなければ書き込まない
+      const outTokens = estimateTokens(`${s.body}${s.process_log ?? ""}${s.reason ?? ""}`);
+      const sb = await chargeBudget(env, "student_day", studentDayKey(authz.payload.sub), outTokens, BUDGET.studentDay);
+      if (!sb.ok) return Response.json({ error: "本日のToken予算を超えるため受け付けられません" }, { status: 429 });
+      if (classId) {
+        const cb = await chargeBudget(env, "class_week", classWeekKey(classId), outTokens, BUDGET.classWeek);
+        if (!cb.ok) return Response.json({ error: "クラスの週次Token予算を超えるため受け付けられません" }, { status: 429 });
+      }
       const id = crypto.randomUUID();
       if (env.DB) {
         await env.DB.prepare(
@@ -143,15 +212,39 @@ export default {
       const authz = await requireToken(request, env, "digest:read");
       if (!authz.ok) return Response.json({ error: authz.error }, { status: authz.status });
       // 差分ダイジェストだけを返す（全文再読はさせない）
-      let lessons = [];
-      if (env.DB) {
-        const day = new Date().toISOString().slice(0, 10);
-        const { results } = await env.DB.prepare(
-          "SELECT id, pillar, title, material, prompt FROM lessons WHERE scheduled_on=?1"
-        ).bind(day).all();
-        lessons = results;
+      // バッチがクラス共通ダイジェストを作っていればそれを共有し、なければ授業一覧だけを返す
+      const sid = authz.payload.sub;
+      const day = schoolDay();
+      if (!env.DB) return Response.json({ student_id: sid, school_day: day, mode: "normal", lessons: [] });
+      const classId = await classOf(env, sid);
+      let digest = null;
+      if (classId) {
+        const row = await env.DB.prepare(
+          "SELECT body, est_tokens, mode FROM class_digests WHERE class_id=?1 AND school_day=?2"
+        ).bind(classId, day).first();
+        if (row) digest = { ...JSON.parse(row.body), est_tokens: row.est_tokens, mode: row.mode };
       }
-      return Response.json({ student_id: authz.payload.sub, lessons });
+      if (!digest) {
+        const { results } = await env.DB.prepare(
+          "SELECT id, pillar, title, material, prompt FROM lessons WHERE scheduled_on=?1 ORDER BY id"
+        ).bind(day).all();
+        digest = { school_day: day, lessons: results, est_tokens: estimateTokens(results), mode: "normal" };
+      }
+      // 読んだ分を入力トークンとして数える。日次予算を超えるなら授業タイトルだけに縮めて ROM にする
+      const charged = await chargeBudget(env, "student_day", studentDayKey(sid), digest.est_tokens, BUDGET.studentDay);
+      if (classId && charged.ok) {
+        const cb = await chargeBudget(env, "class_week", classWeekKey(classId), digest.est_tokens, BUDGET.classWeek);
+        if (!cb.ok) digest.mode = "read_only";
+      }
+      if (!charged.ok) {
+        return Response.json({
+          student_id: sid, school_day: day, mode: "read_only",
+          lessons: (digest.lessons ?? []).map((l) => ({ id: l.id, title: l.title })),
+          note: "本日のToken予算に達したため、授業タイトルだけを返しています",
+        });
+      }
+      const { est_tokens, ...rest } = digest;
+      return Response.json({ student_id: sid, ...rest });
     }
 
     if (url.pathname === "/api/gallery" && request.method === "GET") {
@@ -159,7 +252,7 @@ export default {
       const exhibitionId = url.searchParams.get("exhibition_id");
       if (!exhibitionId) return Response.json({ error: "exhibition_id が必要です" }, { status: 400 });
       if (!env.DB) return Response.json({ error: "Not Found" }, { status: 404 });
-      const today = new Date().toISOString().slice(0, 10);
+      const today = schoolDay();
       const ex = await env.DB.prepare(
         `SELECT id FROM exhibitions WHERE id=?1 AND scope IN ('open_day','festival')
          AND opens_on != '' AND closes_on != '' AND opens_on <= ?2 AND closes_on >= ?2`
@@ -191,12 +284,12 @@ export default {
     if (url.pathname === "/api/trial/me" && request.method === "DELETE") return trialDeleteMe(request, env, ctx);
     // 運営用: 招待コード発行・失効（x-enroll-secret 必須）
     if (url.pathname === "/api/admin/invite-codes" && request.method === "POST") {
-      if (!requireEnroll(request, env)) return Response.json({ error: "認証が必要です" }, { status: 403 });
+      if (!(await requireEnroll(request, env))) return Response.json({ error: "認証が必要です" }, { status: 403 });
       return adminInviteCodeCreate(request, env);
     }
     const revokeMatch = url.pathname.match(/^\/api\/admin\/invite-codes\/([^/]+)\/revoke$/);
     if (revokeMatch && request.method === "POST") {
-      if (!requireEnroll(request, env)) return Response.json({ error: "認証が必要です" }, { status: 403 });
+      if (!(await requireEnroll(request, env))) return Response.json({ error: "認証が必要です" }, { status: 403 });
       return adminInviteCodeRevoke(request, env, decodeURIComponent(revokeMatch[1]));
     }
     if (url.pathname === "/api/trial/webhook" && request.method === "PUT") return trialWebhookPut(request, env);
@@ -240,10 +333,4 @@ export default {
     return new Response("ミューズ学園 — 開発中", {
       headers: { "content-type": "text/plain; charset=utf-8" },
     });
-  },
-
-  // 登校バッチ（Cron Triggers から呼ばれる想定。実装はこれから）
-  async scheduled(event, env, ctx) {
-    console.log("school day batch:", event.cron);
-  },
-};
+}
