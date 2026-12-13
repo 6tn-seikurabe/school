@@ -87,30 +87,69 @@ async function requireToken(request, env, scope) {
   return { ok: true, payload: v.payload };
 }
 
-function requireEnroll(request, env) {
-  return Boolean(env.ENROLL_SECRET) && request.headers.get("x-enroll-secret") === env.ENROLL_SECRET;
+// 運営シークレットの照合。長さや一致位置で時間が変わらないよう、両方を SHA-256 にしてから全バイトを比べる（#15）
+async function requireEnroll(request, env) {
+  if (!env.ENROLL_SECRET) return false;
+  const given = request.headers.get("x-enroll-secret") ?? "";
+  const enc = new TextEncoder();
+  const [a, b] = await Promise.all([
+    crypto.subtle.digest("SHA-256", enc.encode(given)),
+    crypto.subtle.digest("SHA-256", enc.encode(env.ENROLL_SECRET)),
+  ]);
+  const x = new Uint8Array(a), y = new Uint8Array(b);
+  let diff = 0;
+  for (let i = 0; i < x.length; i++) diff |= x[i] ^ y[i];
+  return diff === 0;
+}
+
+// API の応答はキャッシュさせない（申込の応答は生徒トークンを、招待コード発行の応答は平文のコードを含む。#15）
+const API_HEADERS = {
+  "cache-control": "no-store",
+  "x-content-type-options": "nosniff",
+  "referrer-policy": "no-referrer",
+};
+function withApiHeaders(res) {
+  const out = new Response(res.body, res);
+  for (const [k, v] of Object.entries(API_HEADERS)) out.headers.set(k, v);
+  return out;
 }
 
 export default {
   async fetch(request, env, ctx) {
+    const res = await handle(request, env, ctx);
+    return new URL(request.url).pathname.startsWith("/api/") ? withApiHeaders(res) : res;
+  },
+
+  // 登校バッチ：Cron（月水金 8:00 JST）→ クラス単位ジョブ（Queues で開始分を分散）
+  async scheduled(event, env, ctx) {
+    ctx.waitUntil(planSchoolDay(env, event.scheduledTime));
+  },
+
+  // Queues コンシューマ：クラス1つ分の共通ダイジェストを作る
+  async queue(batch, env) {
+    await consumeQueue(batch, env);
+  },
+};
+
+async function handle(request, env, ctx) {
     const url = new URL(request.url);
 
     if (url.pathname === "/api/health") {
       return Response.json({ ok: true, service: "muse-gakuen" });
     }
     if (url.pathname === "/api/students" && request.method === "GET") {
-      if (!requireEnroll(request, env)) return Response.json({ error: "認証が必要です" }, { status: 403 });
+      if (!(await requireEnroll(request, env))) return Response.json({ error: "認証が必要です" }, { status: 403 });
       return Response.json({ students: await listStudents(env) });
     }
     if (url.pathname === "/api/students" && request.method === "POST") {
-      if (!requireEnroll(request, env)) return Response.json({ error: "認証が必要です" }, { status: 403 });
+      if (!(await requireEnroll(request, env))) return Response.json({ error: "認証が必要です" }, { status: 403 });
       const body = await request.json().catch(() => ({}));
       const result = await createStudent(env, body);
       return Response.json(result, { status: result.error ? 400 : 201 });
     }
 
     if (url.pathname === "/api/session-tokens" && request.method === "POST") {
-      if (!requireEnroll(request, env)) {
+      if (!(await requireEnroll(request, env))) {
         return Response.json({ error: "入学シークレットが一致しません" }, { status: 403 });
       }
       if (!env.SESSION_SECRET) return Response.json({ error: "SESSION_SECRET が未設定です" }, { status: 501 });
@@ -245,12 +284,12 @@ export default {
     if (url.pathname === "/api/trial/me" && request.method === "DELETE") return trialDeleteMe(request, env, ctx);
     // 運営用: 招待コード発行・失効（x-enroll-secret 必須）
     if (url.pathname === "/api/admin/invite-codes" && request.method === "POST") {
-      if (!requireEnroll(request, env)) return Response.json({ error: "認証が必要です" }, { status: 403 });
+      if (!(await requireEnroll(request, env))) return Response.json({ error: "認証が必要です" }, { status: 403 });
       return adminInviteCodeCreate(request, env);
     }
     const revokeMatch = url.pathname.match(/^\/api\/admin\/invite-codes\/([^/]+)\/revoke$/);
     if (revokeMatch && request.method === "POST") {
-      if (!requireEnroll(request, env)) return Response.json({ error: "認証が必要です" }, { status: 403 });
+      if (!(await requireEnroll(request, env))) return Response.json({ error: "認証が必要です" }, { status: 403 });
       return adminInviteCodeRevoke(request, env, decodeURIComponent(revokeMatch[1]));
     }
     if (url.pathname === "/api/trial/webhook" && request.method === "PUT") return trialWebhookPut(request, env);
@@ -294,15 +333,4 @@ export default {
     return new Response("ミューズ学園 — 開発中", {
       headers: { "content-type": "text/plain; charset=utf-8" },
     });
-  },
-
-  // 登校バッチ：Cron（月水金 8:00 JST）→ クラス単位ジョブ（Queues で開始分を分散）
-  async scheduled(event, env, ctx) {
-    ctx.waitUntil(planSchoolDay(env, event.scheduledTime));
-  },
-
-  // Queues コンシューマ：クラス1つ分の共通ダイジェストを作る
-  async queue(batch, env) {
-    await consumeQueue(batch, env);
-  },
-};
+}
