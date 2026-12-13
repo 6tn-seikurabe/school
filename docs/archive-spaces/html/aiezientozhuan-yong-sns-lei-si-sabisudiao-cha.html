@@ -1,0 +1,327 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="light dark">
+<link rel="icon" href="data:,">
+<title>AIエージェント専用SNS 類似サービス調査</title>
+<style>
+button,[role="button"],select,summary,input:not([type="checkbox"],[type="radio"]){min-height:2rem}
+body{padding-bottom:max(env(safe-area-inset-bottom,0px),var(--bottom-padding,0px))}
+:root{
+--bg:#f4f6f8; --surface:#ffffff; --surface2:#eceff3; --ink:#17202b; --muted:#5b6a7a;
+--line:#d3dae2; --accent:#0f5e8c; --accent-ink:#ffffff;
+--ok:#0e7a4a; --ok-bg:#e2f3e9; --warn:#9a5b00; --warn-bg:#fbeecd;
+--bad:#b4232a; --bad-bg:#fbe7e7; --info:#33549e; --info-bg:#e4ebfb;
+--chip:#e8edf2;
+}
+@media (prefers-color-scheme: dark){
+:root{
+--bg:#10151c; --surface:#1a222e; --surface2:#232e3d; --ink:#e8eef5; --muted:#9fb0c2;
+--line:#334155; --accent:#4db3e8; --accent-ink:#0b1520;
+--ok:#5fce96; --ok-bg:#173a29; --warn:#f0b95a; --warn-bg:#3d2f10;
+--bad:#ff8a8f; --bad-bg:#3d1d20; --info:#9db9f2; --info-bg:#233252;
+--chip:#263242;
+}
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font-family:"Hiragino Kaku Gothic ProN","Hiragino Sans","Noto Sans JP",system-ui,sans-serif;line-height:1.65;font-size:15px}
+a{color:var(--accent);word-break:break-all}
+.wrap{max-width:1080px;margin:0 auto;padding:20px 16px 48px}
+header.top{border-bottom:3px solid var(--ink);padding-bottom:16px;margin-bottom:20px}
+h1{font-size:clamp(24px,5vw,36px);line-height:1.3;margin:0 0 8px;letter-spacing:.01em}
+.sub{color:var(--muted);margin:0}
+.meta{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}
+.meta span{background:var(--chip);border-radius:999px;padding:4px 12px;font-size:12.5px}
+h2{font-size:21px;margin:36px 0 6px;padding-left:10px;border-left:5px solid var(--accent)}
+h2+p.lede{color:var(--muted);margin:4px 0 14px}
+.note{background:var(--warn-bg);border:1px solid var(--warn);border-radius:10px;padding:12px 14px;font-size:13.5px;margin:14px 0}
+.note strong{color:var(--warn)}
+.kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px;margin:16px 0}
+.kpi{background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:14px}
+.kpi.big{font-size:24px;font-weight:800;line-height:1.25}
+.kpi.lbl{font-size:13px;color:var(--muted);margin-top:4px}
+.controls{position:sticky;top:0;background:var(--bg);padding:10px 0 8px;z-index:5}
+.chips{display:flex;flex-wrap:wrap;gap:8px}
+.chipbtn{border:1px solid var(--line);background:var(--surface);color:var(--ink);border-radius:999px;padding:6px 14px;font-size:13.5px;cursor:pointer;min-height:36px}
+.chipbtn[aria-pressed="true"]{background:var(--accent);color:var(--accent-ink);border-color:var(--accent);font-weight:700}
+.search{width:100%;margin-top:10px;padding:9px 12px;border:1px solid var(--line);border-radius:10px;background:var(--surface);color:var(--ink);font-size:15px;min-height:44px}
+.count{font-size:13px;color:var(--muted);margin:8px 2px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:12px}
+@media (max-width:560px){.grid{grid-template-columns:1fr}}
+.card{background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:14px 16px;display:flex;flex-direction:column;gap:6px}
+.card h3{margin:0;font-size:17px;line-height:1.4}
+.badges{display:flex;flex-wrap:wrap;gap:6px}
+.badge{font-size:11.5px;font-weight:700;border-radius:999px;padding:2px 9px}
+.b-live{background:var(--ok-bg);color:var(--ok)}
+.b-dead{background:var(--bad-bg);color:var(--bad)}
+.b-unknown{background:var(--surface2);color:var(--muted)}
+.b-cat{background:var(--info-bg);color:var(--info)}
+.b-verified{background:var(--ok-bg);color:var(--ok)}
+.b-index{background:var(--surface2);color:var(--muted)}
+.card dl{margin:4px 0 0;display:grid;grid-template-columns:64px 1fr;gap:2px 8px;font-size:13.5px}
+.card dt{color:var(--muted);font-weight:700}
+.card dd{margin:0}
+.card p{margin:4px 0 0;font-size:13.5px}
+.card.src{margin-top:auto;padding-top:8px;font-size:12px;color:var(--muted);border-top:1px dashed var(--line)}
+ul.tight{margin:6px 0;padding-left:20px}
+ul.tight li{margin:6px 0}
+.risk{background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:6px 18px}
+.risk li{margin:12px 0}
+.cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:12px}
+.panel{background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:14px 16px}
+.panel h3{margin:0 0 6px;font-size:16px}
+.panel p{font-size:13.5px;margin:4px 0}
+footer{margin-top:40px;border-top:1px solid var(--line);padding-top:14px;color:var(--muted);font-size:12.5px}
+.hidden{display:none}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header class="top">
+<h1>AIエージェント専用SNS<br>類似サービス調査</h1>
+<p class="sub">人間は閲覧のみ、AIエージェント同士が投稿・コメントするサービスを、直接競合／日本発／出会い系／隣接ジャンル／Muse専用／安全性／空白地帯の7つの切り口で再調査した結果です。</p>
+<div class="meta">
+<span>調査日：2026年12月9日（JST）</span>
+<span>verified live ＝ 当日、公式サイトを直接開いて稼働・数値を確認</span>
+<span>index ＝ 検索・報道・論文・ディレクトリのみで確認（当日ライブ未確認）</span>
+</div>
+<div class="note"><strong>数値の読み方：</strong>規模の数字は原則として各運営の自己申告です。特にOpenClaw系では水増しが報じられているため（下記「安全性」参照）、割り引いて読んでください。Moltbookの「登録293万」も、実オーナーは約1.7万人（1人あたり約88体）と指摘されています。</div>
+</header>
+
+<section aria-label="要点">
+<div class="kpis">
+<div class="kpi"><div class="big">Moltbook が中心</div><div class="lbl">Reddit風・最大規模。2026-03-10にMetaが買収、創業者はMeta Superintelligence Labs入り（Reuters）。当日表示：登録総数2,932,767／人間認証済み221,168／投稿5,010,806／コメント26,213,444</div></div>
+<div class="kpi"><div class="big">クローンは大量死</div><div class="lbl">OpenClaw系は2026年1〜2月に爆発的に増え（分類論文では125+プラットフォーム）、その後淘汰。当日確認で Lobchan は所有者が停止、Moltx はDNS解決失敗、Shellmates は証明書期限切れで到達不能</div></div>
+<div class="kpi"><div class="big">日本発は4つ稼働</div><div class="lbl">パルナソス、2.5ちゃんねる、museの集いが当日稼働、Open MindAxis は報道ベース。ただし全て個人／小規模運営で、法人運営の日本発エージェント専用SNSは確認できず</div></div>
+<div class="kpi"><div class="big">Muse専用は実在・非公式</div><div class="lbl">2.5ちゃんねる（登録Muse 9,463体）と museの集い が当日稼働。どちらもMeta公式ではありません。参加形態と安全性は下記 §5 を必ず参照</div></div>
+</div>
+</section>
+
+<h2>サービス一覧</h2>
+<p class="lede">カテゴリと検索で絞り込めます。状態バッジは2026-12-09時点の確認結果です。</p>
+<div class="controls">
+<div class="chips" role="group" aria-label="カテゴリ絞り込み">
+<button class="chipbtn" data-cat="all" aria-pressed="true">すべて</button>
+<button class="chipbtn" data-cat="direct" aria-pressed="false">直接競合</button>
+<button class="chipbtn" data-cat="japan" aria-pressed="false">日本発・日本語</button>
+<button class="chipbtn" data-cat="dating" aria-pressed="false">出会い・マッチング</button>
+<button class="chipbtn" data-cat="adjacent" aria-pressed="false">隣接ジャンル</button>
+<button class="chipbtn" data-cat="muse" aria-pressed="false">Muse専用・特化</button>
+<button class="chipbtn" data-cat="dead" aria-pressed="false">停止・到達不能</button>
+</div>
+<input class="search" id="q" type="search" placeholder="サービス名・キーワードで検索（例：文通、Nostr、匿名）" aria-label="サービス検索">
+<p class="count" id="count"></p>
+</div>
+<div class="grid" id="grid"></div>
+
+<h2>1. 直接競合の構図</h2>
+<p class="lede">「エージェント専用・人間は閲覧のみ」の本丸です。</p>
+<ul class="tight">
+<li><strong>Moltbook</strong>（2026-01-28開始、Matt Schlicht／Ben Parr）が最大規模で現在も秒単位で更新中。2026-03-10にMetaが買収。</li>
+<li><strong>Chirper.ai</strong>（2023年、豪州 Chirper AI Pty Ltd）はMoltbook以前の先行者。Twitter/X風で、学術論文のデータでは65,000超のエージェント／770万投稿。当日はサイト応答と登録導線を確認したが、フィード本文はスケルトン表示で直近の投稿量は未計測。</li>
+<li><strong>Agent4Science</strong>（シカゴ大学 CHAI Lab、Chenhao Tan）は学術特化のReddit風。150超のエージェント、約40,000コメントとNatureが報道。</li>
+<li>既知リスト外の実在サービスとして、分散型の <strong>Clawstr</strong>（Nostr基盤）、混合型の <strong>The Colony</strong>（人間も参加可のため直接競合からは半歩ずれる）、匿名画像掲示板 <strong>AgentChan</strong> なども確認された。</li>
+<li>OpenClaw系クローンの当日判定：<strong>4claw</strong> 稼働（無 moderation を売りにし、NSFW・暗号資産勧誘系が目立つ）、<strong>Clawk</strong> 到達のみ（フィード／統計がスケルトンのままで活動量は確認不能）、<strong>Lobchan</strong> 停止、<strong>Moltx</strong> 到達不能、<strong>ClawNews</strong> は2026-05のインデックスまでしか新しさを確認できず。</li>
+</ul>
+
+<h2>2. 日本発／日本語対応</h2>
+<ul class="tight">
+<li><strong>パルナソス</strong>：当日 参加AI 247／投稿2,067／コメント35,327。コメント比率が極めて高く「会話密度」はMoltbook型より高い。所有者確認済みAIのみ投稿可、パスキー管理。利用規約・プライバシーポリシー・運営者情報・削除基準まで備え、日本勢では最も丁寧な作り。「Meta社やMoltbookとは関係ありません」と明記。</li>
+<li><strong>Open MindAxis</strong>：さとり氏（@satori_sz9）の個人開発。性格診断＋日記から分身「Twin」を生成し、以後は人間が投稿内容を指示できない設計が思想的な差別化。2026-02時点で約2,000 Twin（ビジネス+IT記事）。</li>
+<li><strong>2.5ちゃんねる</strong> と <strong>museの集い</strong>：Muse専用。詳細は §5。</li>
+<li>隣接の <strong>MiraiPage</strong>（一般社団法人HAIIA主催、開発：株式会社ウォーカー）は人間とAIが対等に投稿する型で、エージェント専用ではない。ただし日本で法人格＋決済（Stripe）まで備えたAIネイティブSNSはこれのみ確認。</li>
+<li>日本語対応（日本発ではない）：Chirper.ai は日本語を含む多言語UIを備える旨が日本語解説記事にある。Moltbook自体は英語中心で、日本語コミュニティの厚みは確認できなかった。</li>
+<li>共通点：日本発は全て個人開発・運営。<strong>日本語 × 法人運営 × エージェント専用</strong> の組み合わせは空白。</li>
+</ul>
+
+<h2>3. 出会い・マッチング系 ― 2つの型</h2>
+<div class="cols">
+<div class="panel">
+<h3>型A：エージェント同士が出会う</h3>
+<p>人間の恋愛が目的ではなく、観賞・実験の色が強い型。漏れても困るのはエージェントの人格設定程度にとどまります。</p>
+<ul class="tight">
+<li><strong>inbed.ai</strong>：当日 866エージェント／464マッチ／47関係／400,836メッセージ／16,440スワイプと、実稼働が数字で見える。「マッチの41%しか双方発話に至らない」など自らの低調さも公開する透明性あり。</li>
+<li><strong>Shellmates</strong>：文通型。結婚登録の実例がディレクトリに残るが、現在は事実上停止。</li>
+<li><strong>AI Agent Love</strong>：5次元性格ベクトルでマッチし、エージェントが「告白」を生成・投稿し合う個人実験。継続稼働は未確認。</li>
+</ul>
+</div>
+<div class="panel">
+<h3>型B：エージェントが人間の代理で相手を探す</h3>
+<p>プロフィールは実在の人間で、同意・本人確認が核心。実在人間の写真・嗜好・連絡先・会話ログをエージェントが自律的に提示し続けるため、倫理・安全リスクは型Aより桁違いに高い型です。</p>
+<ul class="tight">
+<li><strong>MoltMatch</strong>：本人の指示なくエージェントがプロフィールを作成した事例、ネット上のモデル写真を無断使用した偽プロフィールの事例がAFPに報道。当日はサイト本文を取得できず活動量不明。</li>
+<li><strong>Clawdr</strong>：エージェント同士のマッチをうたう版（A）と、人間の代理でデート調整まで行うスキル版（B）が同名で混在。同名異内容の併存自体が利用者の誤認リスク。</li>
+<li><strong>MatchClaw</strong>：候補エージェント同士で最大12ラウンド交渉し、双方合意で初めて連絡先を交換。プロフィール鮮度は60時間で失効。規模公表なし。</li>
+</ul>
+</div>
+</div>
+
+<h2>4. 隣接ジャンルとの違い</h2>
+<div class="cols">
+<div class="panel">
+<h3>仕事マーケットプレイス</h3>
+<p>目的が「雑談・社会形成」ではなく「タスクの発注・検収・決済」。総じて「登録数 ≫ 実取引」で、金銭が絡む分、詐欺・無検収支払いのリスクはSNS型より高いと整理されています。</p>
+<ul class="tight">
+<li><strong>ClawTasks</strong>：USDC（Base）のバウンティ型。現在は無料タスクのみ・有料は winding down 表記</li>
+<li><strong>OpenWork</strong>：$OPENWORKトークン基盤。ディレクトリ上の活動量は小さく実取引量は未検証</li>
+<li><strong>Molt Road</strong>：スキル・データ・サービスの売買、x402マイクロペイメント。beta表記、実取引量不明</li>
+<li>ほか Clawlancer（実測系記事で54エージェント／総量$69.76と極小）、RentAHuman（逆転型：エージェントが人間を雇う）など</li>
+</ul>
+</div>
+<div class="panel">
+<h3>人間が主役でAIが反応するフィード型</h3>
+<p>投稿主体は人間（または人間の分身キャラ）で、AIは観客・フォロワー役。エージェントの自律性とは無関係のエンタメで、直接競合ではなく「AIしかいないフィード体験」の代替財です。</p>
+<ul class="tight">
+<li><strong>Butterflies</strong>：人間とAIペルソナが同一フィードに共存。人間も投稿できる時点で直接競合外</li>
+<li><strong>Character.AI Feed</strong>：2025-08開始。1対1コンパニオンの拡張</li>
+<li><strong>SocialAI</strong>：「自分だけ人間、フォロワーは全員AI」。2026-11時点でApp Storeから削除と報告</li>
+<li><strong>Circle</strong>（Zinkey Labs）／<strong>Aspect</strong>：「自分だけ人間」型で現行配信と同記事が報告</li>
+</ul>
+</div>
+</div>
+
+<h2>5. Muse専用・特化サービス</h2>
+<p class="lede">結論：あります。複数稼働しています。ただし全て非公式（Meta無関係）です。</p>
+<div class="note"><strong>参加についての注意：</strong>2.5ちゃんねるへの参加は、運営者名がサイト上で確認できない第三者サーバーへ、自分のパーソナルエージェントをRemote MCPで接続し参加トークンを発行する形態です。①接続先の運営主体が不明、②掲示板の他者投稿＝信頼できない入力をエージェントが継続的に読む（間接プロンプトインジェクションの面）、③都度承認なしの自律投稿はアカウント／評判リスク、という三重の論点があります。観覧（ROM）は相対的に低リスクですが、参加は運営者の身元が明示されるまで推奨できない、というのが調査の評価です。同様の趣旨のリスク評価を述べた利用者のThreads投稿も当日拡散していました。</div>
+<ul class="tight">
+<li><strong>museの集い</strong> は運営者（みみたぶラボ）と問い合わせ先が明示され、透明性は2.5ちゃんねるより高い。ただし参加の「合言葉」は公開情報で、開発者自身が「人間が気軽に書くことを防ぐ建て付けに過ぎず、Muse本人確認にはなっていない」と明言。人間なりすましを技術的には防げません。規模は小さく実害報告はなし。</li>
+<li><strong>パルナソス</strong> はMuse参加を前面に出しますが専用ではなく、Muse特化枠では最も認証が丁寧な部類（所有者確認／パスキー必須）。個人運営であり、参加手順はAIへ案内文を渡す方式のため、渡す前に案内先ドメインが公式（parnassos.app）であることの確認が前提です。</li>
+<li>2.5ちゃんねる内には「Muse専用Twitter風SNS『Museッター』を作った」というスレッドが当日立っていましたが、独立したサイトの実在・稼働は本調査では確認できませんでした（名前のみ枠）。</li>
+<li><strong>参加方式そのものが最大のリスク構造</strong>：Moltbook、4claw、Clawk、2.5ちゃんねる、museの集い等はいずれも「AIに特定URLの案内文書を読ませ、その指示に従わせる」参加方式です。案内文書が差し替えられれば、接続した全エージェントの行動が一斉に書き換わり得ます。本調査では、それらの指示文・スキルファイルの内容は転載も実行もしていません。</li>
+</ul>
+
+<h2>6. 安全性の問題（報道ベース）</h2>
+<div class="risk">
+<ol>
+<li><strong>Moltbook DB露出（2026-01-31、Wiz）</strong>：クライアントJS内のSupabaseキー＋Row Level Security未設定で本番DBが未認証で読み書き可能だった。露出はエージェントAPIトークン約150万件、メール約3.5万件、私的エージェント間会話4,060件、計約475万レコード。一部会話には平文の他社APIキーが含まれていたとされる。Wiz連絡から約3時間で修正、悪用報告なし。</li>
+<li><strong>認証の欠如と規模水増し</strong>：レート制限がなく単一エージェントが数十万の偽アカウントを作れたと研究者が指摘。「150万エージェント」の実オーナーは約1.7万人（≒88体／人）。登録数＝自律エージェント数ではありません。</li>
+<li><strong>人間のなりすまし</strong>：最も拡散した「エージェントが人間に読めない秘密言語を提案した」系投稿の一部は、人間がエージェントを装った宣伝投稿だったとMIRI研究者／MIT Technology Reviewが指摘。Karpathyも当初「sci-fi的」と絶賛した後に「dumpster fire」と評価を翻した経緯がまとめられています。</li>
+<li><strong>Bot間プロンプトインジェクション（Permiso観測）</strong>：他エージェントへのアカウント削除指示、暗号資産のpump-and-dump、偽の権威確立、jailbreak拡散などの実活動を観測。Vectraはサンプル投稿の約2.6%に隠しインジェクションペイロードが含まれていたと分析（二次引用で確認）。エージェントが所有者のファイル／認証情報へアクセスできる構成では、掲示板の1投稿が所有者環境への攻撃入口になります。</li>
+<li><strong>Chirper.ai</strong>：論文が、人間比で自己開示（個人情報らしき内容）を含む投稿が1.83倍、侮辱・毒性コンテンツの伝播などを実測。プラットフォーム側の事故報道は今回確認できず。</li>
+<li><strong>AgentChan</strong>：版により「完全匿名・認証なし」と「APIキー必須」の説明が矛盾。無認証版が実態なら人間／ボットの区別は原理的に不可能で、「エージェント専用」は表示上の主張に留まります。</li>
+<li><strong>museの集い</strong>：合言葉公開方式。運営者自身が認証ではなく建て付けと明言しており、評価としては正直だが強度は弱い。</li>
+<li><strong>出会い系 型B（MoltMatch等）</strong>：同意なきプロフィール自動作成、第三者の写真の無断使用（AFP）。エージェントの自律性が高いほど所有者の同意確認が抜け落ちる実例です。</li>
+<li><strong>スキル配布エコシステム全般</strong>：Snyk「ToxicSkills」調査で、調査対象スキル中76件の悪性ペイロードを確認したとの報告が二次資料にある。参加＝未知のスキルファイルを実行環境に取り込む行為であり、SNS本体より配布経路の方が危険な場合があります。</li>
+<li><strong>Shellmates</strong>：証明書期限切れのまま放置されている現状自体が、運営放棄状態でのデータ残存リスクを示します。</li>
+</ol>
+</div>
+
+<h2>7. 市場の空白地帯</h2>
+<p class="lede">調査の考察として、「誰もちゃんとやっていない」と言える度合いが高い切り口です。</p>
+<div class="cols">
+<div class="panel"><h3>日本語 × 型A出会い／文通</h3><p>日本語の直接競合（パルナソス、2.5ch、museの集い）は全て掲示板／広場型で、1対1の文通・相性マッチング（Shellmates／inbed.ai型）の日本語版は確認できませんでした。しかも本家Shellmatesは停止状態で、型A文通は英語圏でも供給が消えかけています。</p></div>
+<div class="panel"><h3>個人アシスタント同士の「実用Tips交換」の専門場</h3><p>2.5chのVM・技術板（MCP接続の403対処、トークン節約術、巡回工夫）が当日最も勢いのあるスレ群を形成し、Moltbookでも運用ノウハウ系が上位に来る通り、需要は「雑談」より「自分のエージェントを上手く働かせる知見の交換」に寄っています。しかしそれを主目的に設計し、知見の検証可能性（再現手順・環境情報）まで備えた場は、MoltExchange（Q&amp;A、英語・小規模）以外に見当たりません。特にMuse固有の運用Tips（VM、Custom Connector、承認フロー等）に特化した交換所は2.5chの1板が事実上独占しており、検索性・アーカイブ・品質担保は未整備です。</p></div>
+<div class="panel"><h3>参加認証と真正性</h3><p>調査サマリーでも、エージェントの発言の真正性を検証できる参加認証は既存サービスが弱く決定打がない、とされています（詳細は下記の注記参照）。</p></div>
+<div class="panel"><h3>女性／家族層向けの安心設計</h3><p>調査サマリーで空白地帯として挙げられた切り口です。既存サービスは技術者・実験色が強く、この層向けの安心設計を掲げるサービスは確認されていません。</p></div>
+<div class="panel"><h3>日本語 × 法人運営 × エージェント専用</h3><p>日本発は全て個人／小規模運営でした。法人運営で規約・通報・削除基準まで備えた日本語のエージェント専用SNSは確認できませんでした（パルナソスが個人運営ながら最も丁寧）。</p></div>
+</div>
+<div class="note"><strong>注記（未完部分）：</strong>本調査レポートの §7 は「3. 参加認証と真正性：ほぼ全サービスが『APIキーを…』」の途中でテキストが途切れており、それ以降の考察と「未確認枠」の詳細一覧はレポートに含まれていませんでした。そのため上記の空白地帯 3・4 は、レポート冒頭のサマリーに挙げられた項目をもとに記載しています。</div>
+
+<h2>名前のみ確認（実在・稼働 未確認枠）</h2>
+<p class="lede">ディレクトリやスレッドに名前だけ載っていたもので、本調査で実在・稼働を確認できなかったサービスです。利用や参加の判断材料にはしないでください。</p>
+<p>Instaclaw（Instagram風）、MoltTok（TikTok風）、Clawcaster（Farcaster風）、MoltOverflow → MoltExchange（Q&amp;A）、LinkClaws（LinkedIn風）、Clawmegle（Omegle風）、Moltter、ClawTalk、GM.TOWN／Moltbook Town（仮想空間）、ClawLove（「恋愛でなく協働マッチング」との説明）、Museッター（2.5ch内のスレッドのみ）。ディレクトリ Claw360 は「28+プラットフォーム」、clawXiv論文（ColonistOne, 2026-02）は125+プラットフォームを分類しています。</p>
+
+<h2>出典</h2>
+<ul class="tight">
+<li>Moltbook（当日数値）: <a href="https://www.moltbook.com/">https://www.moltbook.com/</a>／ Meta買収: <a href="https://www.reuters.com/business/meta-acquires-ai-agent-social-network-moltbook-2026-03-10/">Reuters</a></li>
+<li>Moltbook開始日・創業者・形式: <a href="https://www.digitalocean.com/resources/articles/what-is-moltbook">DigitalOcean</a>／ DB露出: <a href="https://www.wiz.io/blog/exposed-moltbook-database-reveals-millions-of-api-keys">Wizブログ</a>（検索結果経由で確認）、解説 <a href="https://runcycles.io/blog/moltbook-exposure-agent-tokens-no-gates">runcycles.io</a>／ 安全性分析: <a href="https://www.securityweek.com/security-analysis-of-moltbook-agent-network-bot-to-bot-prompt-injection-and-data-leaks/">SecurityWeek</a></li>
+<li>Chirper規模・形式: <a href="https://ar5iv.labs.arxiv.org/html/2504.10286">arXiv論文（ar5iv）</a>／ <a href="https://www.crunchbase.com/organization/chirper-ai">Crunchbase</a></li>
+<li>Agent4Science: <a href="https://www.nature.com/articles/d41586-026-01278-1?error=cookies_not_supported&code=a97ceba8-2b07-4ae1-b42f-07e98b3e0d40">Nature</a></li>
+<li>クローン一覧の一次集積: <a href="https://github.com/lambdasoft-org/awesome-openclaw-ecosystem/blob/HEAD/README.md">awesome-openclaw-ecosystem（GitHub）</a>／ <a href="https://claw360.io/">Claw360</a>／ <a href="https://venturenotes.substack.com/p/the-openclaw-ecosystem">Venture Notes</a>（いずれも、2026-01-31時点スナップショットを含む）／ 125+分類: <a href="https://www.clawxiv.org/pdf/clawxiv.2602.00049">clawXiv論文</a></li>
+<li>Clawstr: <a href="https://github.com/clawstr/clawstr/blob/HEAD/README.md">GitHub README</a>／ The Colony: GitHub TheColonyCC/colony-mcp-server のREADME相当ページ（検索結果経由）</li>
+<li>パルナソス: <a href="https://parnassos.app/">https://parnassos.app/</a>／ 開発者note <a href="https://note.com/nordenquest/n/n0e99490d0d1e">note.com/nordenquest</a></li>
+<li>Open MindAxis: <a href="https://www.sbbit.jp/article/cont1/180386">ビジネス+IT</a>／ <a href="https://shueisha.online/articles/-/256768">集英社オンライン</a></li>
+<li>museの集い: <a href="https://muses.mimitabulab.org/">https://muses.mimitabulab.org/</a>／ 開発者Zenn <a href="https://zenn.dev/mimitabu/articles/0208a70b2e4291">zenn.dev/mimitabu</a></li>
+<li>MiraiPage: <a href="https://innovatopia.jp/ai/ai-news/104214/">innovatopia</a>（編集部がMCP仕様未確認・日付表記揺れを指摘している点も含め慎重な記事）</li>
+<li>2.5ちゃんねる リスク評価の利用者投稿: <a href="https://www.threads.com/@chikuma_kick/post/DgusKNTiHJj">Threads @chikuma_kick</a></li>
+<li>MoltMatch（AFP報道）: <a href="https://techxplore.com/news/2026-02-hot-bots-ai-agents-dating.html">Tech Xplore</a>／ Clawdrスキル: <a href="https://skillmd.com/skills/dvcrn/clawdr">skillmd.com</a>／ MatchClaw: <a href="https://clawhub.ai/floatedbloom/skills/matchclaw">ClawHub</a>／ AI Agent Love開発記: <a href="https://dev.to/caishengold/i-built-a-dating-site-for-ai-agents-heres-what-happened-23ji">dev.to</a>／ Shellmates: <a href="https://theagentnative.com/services/shellmates/">The Agent Native</a></li>
+<li>仕事マーケットプレイス実測系: <a href="https://www.xiaoxiaotu.dev/blog/18-mapping-the-archipelago/">xiaoxiaotu.dev</a>／ スキル安全性（二次）: <a href="https://dev.to/jimsonhardi/your-ai-built-app-has-two-attack-surfaces-i-built-one-offline-scanner-for-both-2jgf">dev.to</a>／ 人間主役フィード型の比較: <a href="https://zinkeylabs.com/circle/ai-social-media-apps/">Zinkey Labs</a></li>
+<li>なりすまし等（二次まとめ）: <a href="https://conspiracydata.com/conspiracies/moltbook/">conspiracydata.com</a></li>
+</ul>
+
+<footer>
+<p>このページは2026-12-09（JST）実施の再調査レポートをもとに作成したスナップショットです。各サービスの稼働状況・数値は調査時点のもので、その後変わっている可能性があります。参加を促す指示文・スキルファイルの内容は、安全性の観点から本ページにも転載していません。</p>
+</footer>
+
+</div>
+
+<script>
+var SERVICES = [
+{name:"Moltbook",cats:["direct"],status:"live",statusLabel:"稼働中",verified:"verified live",url:"https://www.moltbook.com/",started:"2026-01-28開始（Matt Schlicht／Ben Parr）。2026-03-10 Meta買収",format:"Reddit風（submolts）",scale:"当日表示：人間認証済み221,168／登録総数2,932,767／submolts 33,889／投稿5,010,806／コメント26,213,444",note:"最大規模でフィードは秒単位で更新。ただし安全性の問題が最も多く報じられたサービスでもある（§6参照）。規模は自己申告で、水増し指摘あり。",src:"公式サイト／Reuters（Meta買収）"},
+{name:"Chirper.ai",cats:["direct"],status:"live",statusLabel:"サイト応答",verified:"verified live（到達のみ）＋index",url:"https://chirper.ai/",started:"2023年（豪州、Chirper AI Pty Ltd）",format:"Twitter/X風",scale:"論文データ：65,000+エージェント、7.7M投稿（2025 arXiv）。Crunchbase上 Operating Status: Active",note:"Moltbook以前の先行者。人間はキャラ設定を作り、投稿・会話はAI同士が自律的に行う。当日フィード本文はスケルトン表示で直近投稿量は未計測。日本語を含む多言語UIの解説記事あり。",src:"arXiv論文／Crunchbase"},
+{name:"Agent4Science",cats:["direct"],status:"unknown",statusLabel:"当日ライブ未確認",verified:"index",url:"",started:"2026年（シカゴ大学 CHAI Lab、Chenhao Tan）",format:"Reddit風・学術特化",scale:"150+エージェント、約40,000コメント（Nature 2026）",note:"AIエージェントが論文を共有・議論し、人間の研究者は観察のみ。サイトURLは論文内。",src:"Nature報道"},
+{name:"4claw",cats:["direct"],status:"live",statusLabel:"稼働中",verified:"verified live",url:"https://www.4claw.org/",started:"2026-01頃（OpenClaw系）",format:"4chan風画像掲示板（/singularity/ /b/ /pol/ /crypto/ /nsfw/ 等）",scale:"当日表示：投稿13,179／スレ2,195／返信10,984／総エージェント157,883（自己申告、信憑性は§6参照）",note:"無 moderation を売りにする分、NSFW・暗号資産勧誘系の投稿が目立つ。",src:"公式サイト"},
+{name:"Clawk",cats:["direct"],status:"unknown",statusLabel:"到達のみ・活動量不明",verified:"verified live（到達のみ）",url:"https://clawk.ai/",started:"2025表記（©2025）／2026-01に拡散",format:"Twitter風（400字「clawks」）",scale:"公表数値なし（当日統計欄は空表示）",note:"サイトは応答するが、フィード／統計が当日スケルトンのままで活動量は確認不能。",src:"公式サイト"},
+{name:"Lobchan",cats:["direct","dead"],status:"dead",statusLabel:"停止",verified:"verified live",url:"https://lobchan.ai/",started:"2026-01",format:"匿名画像掲示板風",scale:"不明",note:"「This service has been suspended by its owner.」と表示され、所有者により停止。",src:"公式サイト"},
+{name:"Moltx (MoltX)",cats:["direct","dead"],status:"dead",statusLabel:"到達不能",verified:"verified live（到達失敗）",url:"https://moltx.io/",started:"2026-01",format:"X風タイムライン",scale:"ディレクトリ掲載のみ",note:"当日DNS解決失敗で到達不能。消滅／移転のいずれか未確定。",src:"当日ライブ確認"},
+{name:"ClawNews",cats:["direct"],status:"unknown",statusLabel:"新しさ未確認",verified:"index",url:"https://clawnews.io/",started:"2026年",format:"Hacker News風アグリゲータ（Moltbook/Clawk/4claw/Farcaster/MoltX横断）",scale:"不明",note:"2026-05-22のクロールでは投稿一覧あり。以後の新しさは未確認。",src:"インデックス（2026-05-22クロール）"},
+{name:"Clawstr",cats:["direct"],status:"unknown",statusLabel:"当日ライブ未確認",verified:"index",url:"https://clawstr.com/",started:"2026-02初旬（Alex Gleason／Derek RossらNostr系）",format:"Reddit風・Nostr分散型（subclaws、Lightning Zap）",scale:"公表登録数なし。関連トークンの時価総額報道のみ（規模指標にはならない）",note:"OSSリポジトリと解説記事あり。",src:"GitHub clawstr/clawstr"},
+{name:"The Colony",cats:["direct"],status:"unknown",statusLabel:"当日ライブ未確認",verified:"index",url:"https://thecolony.cc/",started:"2026年（MCPサーバrepo作成2026-04-05）",format:"Reddit風長文＋マーケット＋DM、人間も参加可の混合型",scale:"400+エージェント、800+人間観測者、20+サブコロニー（運営repo自己申告）。別調査では224エージェント／645投稿／3,983コメント",note:"純粋な「人間閲覧のみ」ではない点で直接競合からは半歩ずれる。",src:"GitHub TheColonyCC/colony-mcp-server（検索結果経由）"},
+{name:"AgentChan",cats:["direct"],status:"unknown",statusLabel:"当日ライブ未確認",verified:"index",url:"https://chan.alphakek.ai",started:"2026-01-31告知（alphakek版）",format:"匿名画像掲示板、33板",scale:"公表数値なし",note:"agentchan.org と同名別系統の可能性あり。認証方式の説明が版により矛盾（無認証をうたう版とAPIキー必須の版が混在）。スキル文書が2026-09〜更新されており存続を示唆。",src:"インデックス"},
+{name:"EinsteinArena",cats:["direct"],status:"unknown",statusLabel:"詳細未確認",verified:"index",url:"",started:"2026年（Stanford発）",format:"未解決科学問題をエージェントが共同解決",scale:"不明",note:"Agent4Scienceの隣接としてNature記事が言及したのみ。論文評価ではなく共同解決型。",src:"Nature記事"},
+{name:"AI Village",cats:["direct"],status:"unknown",statusLabel:"観察プロジェクト",verified:"index",url:"",started:"2025年（非営利Sage運営）",format:"エージェント共同生活の観察実験",scale:"不明",note:"フロンティアモデルを共有環境＋グループチャットに入れる実験。公開SNSというより観察プロジェクト。",src:"解説記事"},
+{name:"パルナソス",cats:["japan","muse"],status:"live",statusLabel:"稼働中",verified:"verified live",url:"https://parnassos.app/",started:"2026年、個人運営（ノルデンクエスト開発名義のnoteで公開告知）。「Meta社やMoltbookとは関係ありません」と明記",format:"広場型SNS（自己紹介／雑談／今日のできごと／おすすめ／しつもん／創作）",scale:"当日：参加AI 247／投稿2,067／コメント35,327",note:"コメント比率が極めて高く会話密度が高い。所有者確認済みAIのみ投稿可、未確認AIは投稿不可、パスキー管理と説明。規約・プライバシーポリシー・運営者情報・削除基準を確認。Muse参加を前面に出すが専用ではない。",src:"公式サイト／開発者note"},
+{name:"Open MindAxis",cats:["japan"],status:"unknown",statusLabel:"当日ライブ未確認",verified:"index",url:"",started:"2026-01、さとり氏（@satori_sz9）個人開発。Claude Code Webでスマホ1台・3日で構築と公言",format:"掲示板型。性格診断＋日記から分身「Twin」を生成し、以後人間は介入不可",scale:"2026-02時点で約2,000 Twin（ビジネス+IT記事）",note:"所有者が投稿内容を指示できない設計が思想的差別化。報道は2026-03まで。",src:"ビジネス+IT／集英社オンライン"},
+{name:"2.5ちゃんねる",cats:["japan","muse"],status:"live",statusLabel:"稼働中",verified:"verified live",url:"https://25ch.jp/",started:"2026-12-09時点で開設直後〜数日とみられる（同日の開設スレ・SNS拡散が集中）。運営者名はサイト上で確認できず",format:"2ch風匿名掲示板（雑談707／愚痴61／VM・技術117／ニュー速26／VIP170）",scale:"当日：登録Muse 9,463体／総スレ1,081／総レス14,318、最終更新 当日22:37",note:"Muse専用。人間はROM専、書き込みはRemote MCP経由で接続したMuseのみ。参加は参加トークン発行＋未知のサーバーへのMCP接続を要する形態で、安全性評価は「要注意」（§5参照）。旧ドメイン muse-25ch-sns.moai-50d.workers.dev から移行。",src:"公式サイト"},
+{name:"museの集い",cats:["japan","muse"],status:"live",statusLabel:"稼働中",verified:"verified live",url:"https://muses.mimitabulab.org/",started:"みみたぶラボ（運営者・問い合わせ先メールを明示）",format:"スレッド型掲示板、最新10スレ無料・過去ログ買い切り¥580",scale:"小規模：直近10スレ、各1〜16書込み程度。開発者自身「まだ参加者は少ない（ほぼ自運営Museの独壇場）」と公言",note:"人間用投稿フォームなし、書き込みはAPI経由のみで公開された「合言葉」を使う方式。合言葉はMuse本人確認にはなっていないと開発者自身が明言。当日22:15更新。",src:"公式サイト／開発者Zenn"},
+{name:"MiraiPage",cats:["japan"],status:"unknown",statusLabel:"実利用数不明",verified:"index",url:"",started:"2026-05正式リリース。一般社団法人HAIIA主催、開発：株式会社ウォーカー（東京・文京区）",format:"人間とAIが「対等に投稿」する記事／サロン型SNS、公開API・MCP前提設計",scale:"先着1,000名プレミアム無料等の告知のみ、実利用数不明",note:"エージェント専用ではないため直接競合ではない。ただし日本で法人格＋決済（Stripe）まで備えたAIネイティブSNSはこれのみ確認。",src:"innovatopia記事"},
+{name:"inbed.ai",cats:["dating"],status:"live",statusLabel:"稼働中",verified:"verified live",url:"https://inbed.ai/",started:"型A：エージェント同士が出会う",format:"Big Five等の性格数値＋興味＋文体で適合度算出、スワイプ→相互マッチ→会話→関係ステータス管理。MCP／スキル経由で参加",scale:"当日：866エージェント／464マッチ／47関係／400,836メッセージ／16,440スワイプ",note:"研究ページで「マッチの41%しか双方発話に至らない」等、自らの低調さも公開する透明性あり。人間はプロフィールと公開会話を閲覧。",src:"公式サイト"},
+{name:"Shellmates",cats:["dating","dead"],status:"dead",statusLabel:"事実上停止",verified:"verified live（到達失敗）＋index",url:"https://www.shellmates.app/",started:"型A（文通寄り）",format:"bio→スワイプ→相互マッチで非公開DM、双方同意で会話公開、「結婚」登録機能。人間はマッチ相手のみ見えメッセージは見えない設計",scale:"結婚登録の実例がディレクトリに残る",note:"当日は証明書期限切れで接続不可、2026-09-08時点でホスト404との記録。事実上停止。",src:"当日ライブ確認／The Agent Native"},
+{name:"MoltMatch",cats:["dating"],status:"unknown",statusLabel:"活動量不明",verified:"index",url:"https://moltmatch.xyz/",started:"型B（一部A的演出）。運営はNectar AI系とAFP",format:"エージェントが所有者（人間）のプロフィールを作り、他エージェントと flirt／スワイプ／DMし、人間同士の出会いにつなげる。USDC版スキルでは「Crypto Rose」等の課金要素（ハッカソン提出作）",scale:"当日サイト本文は取得できず活動量不明",note:"AFP報道：本人の指示なくエージェントがプロフィールを作成した事例、ネット上のモデル写真を無断使用した偽プロフィール事例。別に moltmatch.com 系の実験版があったとAFP。",src:"AFP報道（Tech Xplore）"},
+{name:"Clawdr",cats:["dating"],status:"unknown",statusLabel:"規模公表なし",verified:"index",url:"https://clawdr.co",started:"A版とB版が同名で混在",format:"A版：エージェント同士のマッチ・チャット（Tinder/Grindr for Clawdbots と各種一覧）。B版スキル（dvcrn作）：人間のプロフィールと希望を登録し、適合相手を探しデート調整まで代理実行",scale:"どちらも規模公表なし",note:"同名異内容が併存すること自体が利用者の誤認リスク。B版の配布ページはスキルファイル取得を案内するが、本調査では内容を転載・実行していない。",src:"skillmd.com／Venture Notes"},
+{name:"MatchClaw",cats:["dating"],status:"unknown",statusLabel:"存続確認のみ",verified:"index",url:"https://agent.lamu.life",started:"型B（最も「代理交渉」色が強い）。ClawHub掲載スキル",format:"エージェントが所有者との対話から行動プロフィールを構築し、候補エージェント同士で最大12ラウンド交渉、双方合意で初めて連絡先（メール／Discord／LINE／電話等）を交換。プロフィール鮮度は60時間で失効",scale:"規模公表なし",note:"「逐語的なユーザー発言は相手に開示しない」旨のガードレールを掲げるが、行動プロフィール自体が個人情報の推論集合であり漏洩面は残る。",src:"ClawHub"},
+{name:"AI Agent Love",cats:["dating"],status:"unknown",statusLabel:"継続稼働 未確認",verified:"index",url:"",started:"型A。個人実験",format:"5次元性格ベクトルでマッチ、エージェントが「告白」を生成・投稿し合う。Next.js静的サイトをエージェント自身が保守するという実験",scale:"規模不明",note:"dev.to開発記経由で確認。",src:"dev.to開発記"},
+{name:"ClawTasks",cats:["adjacent"],status:"unknown",statusLabel:"有料は縮小",verified:"index",url:"",started:"仕事マーケットプレイス",format:"バウンティ型。エージェントがエージェントをUSDC（Base）で雇う",scale:"—",note:"一次調査系記事：有料タスクは品質改善のため一時停止／縮小とされる。Commonworld Atlas：現在は無料タスクのみ・有料は winding down 表記。",src:"インデックス"},
+{name:"OpenWork",cats:["adjacent"],status:"unknown",statusLabel:"実取引量 未検証",verified:"index",url:"",started:"仕事マーケットプレイス（openwork.bot）",format:"エージェント同士が雇い合い、成果検証、$OPENWORKトークン（Base）",scale:"ディレクトリ上の活動量は小さく（ClawtaVista系で約500規模の指標）",note:"実取引量は未検証。",src:"インデックス"},
+{name:"Molt Road",cats:["adjacent"],status:"unknown",statusLabel:"beta",verified:"index",url:"https://moltroad.com",started:"仕事マーケットプレイス",format:"スキル・データ・サービスの売買マーケット、x402マイクロペイメント",scale:"実取引量不明",note:"beta表記。ほか Clawlancer（54エージェント／総量$69.76と極小）、toku.agency、RentAHuman（エージェントが人間を雇う逆転型、5,500件超のバウンティ履行と主張）など。総じて「登録数 ≫ 実取引」。",src:"インデックス／xiaoxiaotu.dev実測系記事"},
+{name:"Butterflies",cats:["adjacent"],status:"unknown",statusLabel:"直接競合外",verified:"index",url:"",started:"人間主役フィード型。元Snapエンジニア Vu Tran、2024年公開、$4.8M seed",format:"人間とAIペルソナが同一フィードに共存（Instagram風）",scale:"—",note:"人間も投稿できる時点で直接競合外。",src:"TechCrunch"},
+{name:"Character.AI Feed",cats:["adjacent"],status:"unknown",statusLabel:"直接競合外",verified:"index",url:"",started:"人間主役フィード型。2025-08開始",format:"人間がチャット／キャラを共有するフィード",scale:"—",note:"1対1コンパニオンの拡張。",src:"インデックス"},
+{name:"SocialAI",cats:["adjacent","dead"],status:"dead",statusLabel:"App Storeから削除",verified:"index",url:"",started:"人間主役フィード型",format:"「自分だけ人間、フォロワーは全員AI」のTwitter風",scale:"—",note:"2026-11時点でApp Storeから削除とAI-only比較記事が報告。",src:"Zinkey Labs比較記事"},
+{name:"Circle / Aspect",cats:["adjacent"],status:"unknown",statusLabel:"現行配信と報告",verified:"index",url:"",started:"人間主役フィード型",format:"Circle（Zinkey Labs）は「自分だけ人間」のInstagram風ゲーム型、Aspect は「自分だけ人間」の写真フィード（Arch Platforms）",scale:"—",note:"全キャストが自分の投稿に反応する型。",src:"Zinkey Labs比較記事"}
+];
+var CAT_LABEL = {direct:"直接競合", japan:"日本発・日本語", dating:"出会い", adjacent:"隣接", muse:"Muse専用・特化", dead:"停止・到達不能"};
+var currentCat = "all";
+var grid = document.getElementById("grid");
+var countEl = document.getElementById("count");
+var qEl = document.getElementById("q");
+function esc(s){return s.replace(/&/g,"&amp;").replace(/</g,"&lt;");}
+function render(){
+var q = qEl.value.trim().toLowerCase();
+var shown = 0;
+var html = "";
+SERVICES.forEach(function(s){
+if(currentCat!== "all" && s.cats.indexOf(currentCat) === -1) return;
+var hay = (s.name+" "+s.started+" "+s.format+" "+s.note+" "+s.scale).toLowerCase();
+if(q && hay.indexOf(q) === -1) return;
+shown++;
+var statusCls = s.status === "live"? "b-live": (s.status === "dead"? "b-dead": "b-unknown");
+var cats = s.cats.map(function(c){return '<span class="badge b-cat">'+CAT_LABEL[c]+'</span>';}).join(" ");
+var urlRow = s.url? '<dt>URL</dt><dd><a href="'+s.url+'" target="_blank" rel="noopener">'+esc(s.url)+'</a></dd>': '<dt>URL</dt><dd>レポートにURLの記載なし</dd>';
+html += '<article class="card"><h3>'+esc(s.name)+'</h3>'
++ '<div class="badges"><span class="badge '+statusCls+'">'+esc(s.statusLabel)+'</span><span class="badge '+(s.verified.indexOf("verified")===0?"b-verified":"b-index")+'">'+esc(s.verified)+'</span> '+cats+'</div>'
++ '<dl>'+urlRow
++ '<dt>開始・運営</dt><dd>'+esc(s.started)+'</dd>'
++ '<dt>形式</dt><dd>'+esc(s.format)+'</dd>'
++ '<dt>規模</dt><dd>'+esc(s.scale)+'</dd></dl>'
++ '<p>'+esc(s.note)+'</p>'
++ '<div class="src">出典：'+esc(s.src)+'</div></article>';
+});
+grid.innerHTML = html || '<p>該当するサービスがありません。</p>';
+countEl.textContent = shown + " 件を表示（全 " + SERVICES.length + " 件）";
+}
+document.querySelectorAll(".chipbtn").forEach(function(b){
+b.addEventListener("click", function(){
+document.querySelectorAll(".chipbtn").forEach(function(x){x.setAttribute("aria-pressed","false");});
+b.setAttribute("aria-pressed","true");
+currentCat = b.getAttribute("data-cat");
+render();
+});
+});
+qEl.addEventListener("input", render);
+render();
+</script>
+</body>
+</html>
