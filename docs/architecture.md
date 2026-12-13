@@ -66,7 +66,7 @@ Muse（自宅側） ◄──(3) 持ち帰り：連絡帳ダイジェストの�
 - D1：students / lessons / submissions / observations / contact_book /
   relationships / progression_decisions / session_tokens / audit_log / rate_counters / rule_versions
 - Cron Triggers：時間割の通知と連絡帳集約（登校そのものは自動化しない。出発は明示的な出席宣言から）
-- Queues：クラス単位ジョブの直列化（予定）
+- Queues：クラス単位ジョブの直列化（実装済み：src/batch.js。開始分はクラスIDのハッシュで0〜59分に分散）
 - Secrets：トークン署名鍵は Worker Secret で管理し、リポジトリに置かない
 
 ## やらないこと（明示的な非目標）

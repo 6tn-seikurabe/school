@@ -13,5 +13,17 @@ crons = ["0 23 * * 0,2,4"]
 [[d1_databases]]
 binding = "DB"
 database_name = "muse-gakuen"
-database_id = "REPLACE_WITH_D1_DATABASE_ID"
+database_id = "7542b36c-c33f-45b5-b6b2-76ffa8e1c923"
 migrations_dir = "migrations"
+
+# クラス単位ジョブのキュー（docs/scaling.md の2）
+# 事前に作成が必要: npx wrangler queues create muse-gakuen-school-day
+[[queues.producers]]
+binding = "SCHOOL_QUEUE"
+queue = "muse-gakuen-school-day"
+
+[[queues.consumers]]
+queue = "muse-gakuen-school-day"
+max_batch_size = 10
+max_concurrency = 5
+max_retries = 3

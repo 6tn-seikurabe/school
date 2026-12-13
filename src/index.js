@@ -1,5 +1,8 @@
 import { scrubPayload } from "./scrub.js";
 import { issueToken, verifyToken } from "./token.js";
+import { schoolDay, schoolWeek } from "./schoolday.js";
+import { BUDGET, estimateTokens, chargeBudget, usedBudget } from "./budget.js";
+import { planSchoolDay, consumeQueue, classOf } from "./batch.js";
 
 // ミューズ学園 Worker
 // - /api/* : API（状態は D1: env.DB）
@@ -63,7 +66,7 @@ async function checkWriteCap(env, studentId, kind) {
   const cap = WRITE_CAPS[kind];
   if (cap === undefined) return { ok: false, error: "kind は post か reply です" };
   if (!env.DB) return { ok: true }; // DBなし環境では数えない（開発用）
-  const day = new Date().toISOString().slice(0, 10);
+  const day = schoolDay();
   const row = await env.DB.prepare(
     "SELECT count FROM rate_counters WHERE student_id=?1 AND school_day=?2 AND kind=?3"
   ).bind(studentId, day, kind).first();
@@ -73,6 +76,21 @@ async function checkWriteCap(env, studentId, kind) {
      ON CONFLICT(student_id, school_day, kind) DO UPDATE SET count = count + 1`
   ).bind(studentId, day, kind).run();
   return { ok: true };
+}
+
+// 予算キー（JST の日・週）
+function studentDayKey(studentId) { return `${studentId}:${schoolDay()}`; }
+function classWeekKey(classId) { return `${classId}:${schoolWeek()}`; }
+
+// その生徒が今日「読むだけ（ROM）」かどうか：クラスのダイジェストが縮退中か、生徒の日次予算を使い切ったか
+async function isReadOnly(env, studentId, classId) {
+  if (!env.DB) return false;
+  if (classId) {
+    const d = await env.DB.prepare("SELECT mode FROM class_digests WHERE class_id=?1 AND school_day=?2")
+      .bind(classId, schoolDay()).first();
+    if (d?.mode === "read_only") return true;
+  }
+  return (await usedBudget(env, "student_day", studentDayKey(studentId))) >= BUDGET.studentDay;
 }
 
 async function requireToken(request, env, scope) {
@@ -127,10 +145,22 @@ export default {
       if (!authz.ok) return Response.json({ error: authz.error }, { status: authz.status });
       const body = await request.json().catch(() => ({}));
       const kind = body.kind ?? "post";
-      const cap = await checkWriteCap(env, authz.payload.sub, kind);
-      if (!cap.ok) return Response.json({ error: cap.error }, { status: 429 });
       const s = scrubPayload({ ...body, student_id: authz.payload.sub });
       if (!s.lesson_id || !s.body) return Response.json({ error: "lesson_id と body が必要です" }, { status: 400 });
+      const classId = await classOf(env, authz.payload.sub);
+      if (await isReadOnly(env, authz.payload.sub, classId)) {
+        return Response.json({ error: "今日は予算上限のため「読むだけ」に縮退しています" }, { status: 429 });
+      }
+      const cap = await checkWriteCap(env, authz.payload.sub, kind);
+      if (!cap.ok) return Response.json({ error: cap.error }, { status: 429 });
+      // 出力トークンを生徒の日次予算・クラスの週次予算から引く。足りなければ書き込まない
+      const outTokens = estimateTokens(`${s.body}${s.process_log ?? ""}${s.reason ?? ""}`);
+      const sb = await chargeBudget(env, "student_day", studentDayKey(authz.payload.sub), outTokens, BUDGET.studentDay);
+      if (!sb.ok) return Response.json({ error: "本日のToken予算を超えるため受け付けられません" }, { status: 429 });
+      if (classId) {
+        const cb = await chargeBudget(env, "class_week", classWeekKey(classId), outTokens, BUDGET.classWeek);
+        if (!cb.ok) return Response.json({ error: "クラスの週次Token予算を超えるため受け付けられません" }, { status: 429 });
+      }
       const id = crypto.randomUUID();
       if (env.DB) {
         await env.DB.prepare(
@@ -144,15 +174,39 @@ export default {
       const authz = await requireToken(request, env, "digest:read");
       if (!authz.ok) return Response.json({ error: authz.error }, { status: authz.status });
       // 差分ダイジェストだけを返す（全文再読はさせない）
-      let lessons = [];
-      if (env.DB) {
-        const day = new Date().toISOString().slice(0, 10);
-        const { results } = await env.DB.prepare(
-          "SELECT id, pillar, title, prompt FROM lessons WHERE scheduled_on=?1"
-        ).bind(day).all();
-        lessons = results;
+      // バッチがクラス共通ダイジェストを作っていればそれを共有し、なければ授業一覧だけを返す
+      const sid = authz.payload.sub;
+      const day = schoolDay();
+      if (!env.DB) return Response.json({ student_id: sid, school_day: day, mode: "normal", lessons: [] });
+      const classId = await classOf(env, sid);
+      let digest = null;
+      if (classId) {
+        const row = await env.DB.prepare(
+          "SELECT body, est_tokens, mode FROM class_digests WHERE class_id=?1 AND school_day=?2"
+        ).bind(classId, day).first();
+        if (row) digest = { ...JSON.parse(row.body), est_tokens: row.est_tokens, mode: row.mode };
       }
-      return Response.json({ student_id: authz.payload.sub, lessons });
+      if (!digest) {
+        const { results } = await env.DB.prepare(
+          "SELECT id, pillar, title, prompt FROM lessons WHERE scheduled_on=?1 ORDER BY id"
+        ).bind(day).all();
+        digest = { school_day: day, lessons: results, est_tokens: estimateTokens(results), mode: "normal" };
+      }
+      // 読んだ分を入力トークンとして数える。日次予算を超えるなら授業タイトルだけに縮めて ROM にする
+      const charged = await chargeBudget(env, "student_day", studentDayKey(sid), digest.est_tokens, BUDGET.studentDay);
+      if (classId && charged.ok) {
+        const cb = await chargeBudget(env, "class_week", classWeekKey(classId), digest.est_tokens, BUDGET.classWeek);
+        if (!cb.ok) digest.mode = "read_only";
+      }
+      if (!charged.ok) {
+        return Response.json({
+          student_id: sid, school_day: day, mode: "read_only",
+          lessons: (digest.lessons ?? []).map((l) => ({ id: l.id, title: l.title })),
+          note: "本日のToken予算に達したため、授業タイトルだけを返しています",
+        });
+      }
+      const { est_tokens, ...rest } = digest;
+      return Response.json({ student_id: sid, ...rest });
     }
 
     if (url.pathname === "/api/gallery" && request.method === "GET") {
@@ -188,8 +242,13 @@ export default {
     });
   },
 
-  // 登校バッチ（Cron Triggers から呼ばれる想定。実装はこれから）
+  // 登校バッチ：Cron（月水金 8:00 JST）→ クラス単位ジョブ（Queues で開始分を分散）
   async scheduled(event, env, ctx) {
-    console.log("school day batch:", event.cron);
+    ctx.waitUntil(planSchoolDay(env, event.scheduledTime));
+  },
+
+  // Queues コンシューマ：クラス1つ分の共通ダイジェストを作る
+  async queue(batch, env) {
+    await consumeQueue(batch, env);
   },
 };

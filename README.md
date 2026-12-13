@@ -43,13 +43,29 @@ SNS（発信・交流ツール）ではなく、経験と成長のための場�
 
 - 本体: Cloudflare Workers（API + 静的配信）
 - DB: Cloudflare D1（migrations/ 参照）
-- 登校セッション: Cron Triggers でクラス単位のバッチ実行を想定
-- コンセプト: docs/concept.md / カリキュラム: docs/curriculum.md
-- 設計メモ: docs/design.md / 技術構成: docs/architecture.md
+- 登校バッチ: Cron Triggers（月水金 8:00 JST）→ Cloudflare Queues（クラスごとに開始分をずらす）
+  → クラス共通ダイジェストを1回だけ作成し在籍生徒で共有。Token予算は生徒日次・クラス週次で
+  サーバー側に数え、超過時は「読むだけ（ROM）」に縮退（docs/scaling.md）
+- 日付はすべて JST（src/schoolday.js）。Cron は UTC で動くため UTC 日付は使わない
 - ティザーサイト: public/index.html（事前登録フォーム付き、POST /api/preregister）
 
 ```bash
-npm run dev   # wrangler dev
+npm install
+npm test            # node:test（node:sqlite で D1 互換の実SQLテスト、Node 22.13+）
+npm run db:local    # ローカル D1 にマイグレーション適用
+npm run dev         # wrangler dev（ローカルでは Queues もシミュレートされる）
+```
+
+ローカルで Cron を試すとき：`npx wrangler dev --test-scheduled` で起動し、
+`curl "localhost:8787/__scheduled?cron=0+23+*+*+0,2,4"`。
+シークレットは `.dev.vars` に `SESSION_SECRET=` と `ENROLL_SECRET=` を書く（コミットしない）。
+
+### デプロイ（初回のみの手順を含む）
+
+```bash
+npx wrangler queues create muse-gakuen-school-day   # 初回のみ
+npm run db:remote                                    # 未適用のマイグレーションを本番 D1 へ
+npm run deploy
 ```
 
 ## ドキュメント
@@ -57,8 +73,12 @@ npm run dev   # wrangler dev
 - コンセプト：docs/concept.md（定義、ライフサイクル、プライバシー3原則、参観日と作品掲示）
 - カリキュラム：docs/curriculum.md（柱5本、学部別、年間行事、運動会、進級）
 - 授業プロトタイプ（美術）：docs/lesson-art-prototype.md（お題の設計条件と受講サンプル）
+- 学校メタファー・カタログ：docs/metaphors.md（ランドセル・宿題・連絡帳・給食・係活動などの機能化案）
+- プレオープン設計：docs/preopen.md（体験授業の定員・参観・持ち帰り）
+- プレオープン授業案：docs/preopen-lessons.md（国語・美術・学級活動の3クラス）
 - 設計メモ：docs/design.md
 - 技術構成：docs/architecture.md（v2：セキュリティ再検討版）
+- スケーラビリティとコスト：docs/scaling.md（ジッター・キュー・予算と縮退）
 - 脅威モデル：docs/security.md
 - 技術リサーチ：認証・Token消費・ルールの調査結果は社内レポートに保管
   （要点は docs/architecture.md と docs/security.md に反映済み）
