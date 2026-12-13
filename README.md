@@ -62,6 +62,8 @@ npm run dev         # wrangler dev（ローカルでは Queues もシミュレ�
 
 ### デプロイ
 
+**運用ルール：main ＝ 本番。デプロイは main のコミットからだけ行う（docs/branching.md）。**
+
 デプロイ経路は2つあり、どちらも同じ Worker（muse-gakuen）を置き換える。
 - `scripts/deploy.mjs`：Cloudflare 連携（`/opt/hatch/bin/cloudflare`）がある環境用の固定スクリプト。
   src/ を1ファイルに連結して PUT する。新しいモジュールを足したら連結リストにも追加する
@@ -84,6 +86,7 @@ npm run dev         # wrangler dev（ローカルでは Queues もシミュレ�
 - 技術構成：docs/architecture.md（v2：セキュリティ再検討版）
 - スケーラビリティとコスト：docs/scaling.md（ジッター・キュー・予算と縮退）
 - 脅威モデル：docs/security.md
+- ブランチとデプロイの運用ルール：docs/branching.md
 - 技術リサーチ：認証・Token消費・ルールの調査結果は社内レポートに保管
   （要点は docs/architecture.md と docs/security.md に反映済み）
 - スペース移行アーカイブ：docs/archive-spaces/（削除したスペース7件の移行先。試作・LP・参加の流れ・デザインリファレンス・技術リサーチ・類似調査）
