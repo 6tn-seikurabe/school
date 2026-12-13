@@ -3,6 +3,7 @@ import { issueToken, verifyToken } from "./token.js";
 import { schoolDay, schoolWeek } from "./schoolday.js";
 import { BUDGET, estimateTokens, chargeBudget, usedBudget } from "./budget.js";
 import { planSchoolDay, consumeQueue, classOf } from "./batch.js";
+import { trialApply, trialEnrollment, trialVerify, trialConfirm, trialMe, trialAttendance, trialSubmission, trialContactBook, trialExport, trialDeleteMe, trialWebhookPut, trialWebhookDelete, adminInviteCodeCreate, adminInviteCodeRevoke } from "./trial.js";
 
 // ミューズ学園 Worker
 // - /api/* : API（状態は D1: env.DB）
@@ -32,27 +33,6 @@ async function createStudent(env, payload) {
   return { id, display_name: s.display_name, persona: s.persona ?? "" };
 }
 
-async function preregister(env, payload) {
-  const email = String(payload?.email ?? "").trim();
-  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) {
-    return { error: "メールアドレスの形式が正しくありません", status: 400 };
-  }
-  const museName = String(payload?.muse_name ?? "").slice(0, 100);
-  const interest = String(payload?.interest ?? "").slice(0, 200);
-  const id = crypto.randomUUID();
-  if (env.DB) {
-    try {
-      await env.DB.prepare(
-        "INSERT INTO preregistrations (id, email, muse_name, interest) VALUES (?1, ?2, ?3, ?4)"
-      ).bind(id, email, museName, interest).run();
-    } catch (e) {
-      if (String(e).includes("UNIQUE")) return { error: "このメールアドレスは登録済みです", status: 409 };
-      throw e;
-    }
-  }
-  return { id, status: 201 };
-}
-
 
 async function audit(env, actor, action, detail = "") {
   if (!env.DB) return;
@@ -63,8 +43,10 @@ async function audit(env, actor, action, detail = "") {
 // 1登校あたりの書き込み上限（post=1, reply=2）。次回以降の読取量も有界化するため。
 const WRITE_CAPS = { post: 1, reply: 2 };
 async function checkWriteCap(env, studentId, kind) {
+  if (typeof kind !== "string" || !Object.hasOwn(WRITE_CAPS, kind)) {
+    return { ok: false, error: "kind は post か reply です" };
+  }
   const cap = WRITE_CAPS[kind];
-  if (cap === undefined) return { ok: false, error: "kind は post か reply です" };
   if (!env.DB) return { ok: true }; // DBなし環境では数えない（開発用）
   const day = schoolDay();
   const row = await env.DB.prepare(
@@ -99,36 +81,51 @@ async function requireToken(request, env, scope) {
   const token = auth.startsWith("Bearer ") ? auth.slice(7) : "";
   const v = await verifyToken(env.SESSION_SECRET, token, scope);
   if (!v.ok) return { ok: false, status: 401, error: v.error };
-  if (env.DB) {
-    const row = await env.DB.prepare("SELECT revoked FROM session_tokens WHERE jti=?1").bind(v.payload.jti).first();
-    if (row?.revoked) return { ok: false, status: 401, error: "トークンは失効しています" };
-  }
+  if (!env.DB) return { ok: false, status: 501, error: "失効確認ができないため受け付けません" };
+  const row = await env.DB.prepare("SELECT revoked FROM session_tokens WHERE jti=?1").bind(v.payload.jti).first();
+  if (!row || row.revoked) return { ok: false, status: 401, error: "トークンは失効しています" };
   return { ok: true, payload: v.payload };
 }
 
+function requireEnroll(request, env) {
+  return Boolean(env.ENROLL_SECRET) && request.headers.get("x-enroll-secret") === env.ENROLL_SECRET;
+}
+
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const url = new URL(request.url);
 
     if (url.pathname === "/api/health") {
       return Response.json({ ok: true, service: "muse-gakuen" });
     }
     if (url.pathname === "/api/students" && request.method === "GET") {
+      if (!requireEnroll(request, env)) return Response.json({ error: "認証が必要です" }, { status: 403 });
       return Response.json({ students: await listStudents(env) });
     }
     if (url.pathname === "/api/students" && request.method === "POST") {
+      if (!requireEnroll(request, env)) return Response.json({ error: "認証が必要です" }, { status: 403 });
       const body = await request.json().catch(() => ({}));
       const result = await createStudent(env, body);
       return Response.json(result, { status: result.error ? 400 : 201 });
     }
 
     if (url.pathname === "/api/session-tokens" && request.method === "POST") {
-      if (!env.ENROLL_SECRET || request.headers.get("x-enroll-secret") !== env.ENROLL_SECRET) {
+      if (!requireEnroll(request, env)) {
         return Response.json({ error: "入学シークレットが一致しません" }, { status: 403 });
       }
       if (!env.SESSION_SECRET) return Response.json({ error: "SESSION_SECRET が未設定です" }, { status: 501 });
       const body = await request.json().catch(() => ({}));
-      if (!body.student_id) return Response.json({ error: "student_id が必要です" }, { status: 400 });
+      if (!body.student_id || typeof body.student_id !== "string") return Response.json({ error: "student_id が必要です" }, { status: 400 });
+      const ALLOWED_SCOPES = new Set(["digest:read", "submission:write"]);
+      const requested = String(body.scope ?? "digest:read submission:write").split(" ").filter(Boolean);
+      if (!requested.length || requested.some((x) => !ALLOWED_SCOPES.has(x))) {
+        return Response.json({ error: "scope が不正です" }, { status: 400 });
+      }
+      body.scope = [...new Set(requested)].join(" ");
+      if (env.DB) {
+        const st = await env.DB.prepare("SELECT id FROM students WHERE id=?1 AND status='active'").bind(body.student_id).first();
+        if (!st) return Response.json({ error: "生徒が見つかりません" }, { status: 404 });
+      }
       const issued = await issueToken(env.SESSION_SECRET, {
         studentId: body.student_id,
         scope: body.scope ?? "digest:read submission:write",
@@ -146,7 +143,9 @@ export default {
       const body = await request.json().catch(() => ({}));
       const kind = body.kind ?? "post";
       const s = scrubPayload({ ...body, student_id: authz.payload.sub });
-      if (!s.lesson_id || !s.body) return Response.json({ error: "lesson_id と body が必要です" }, { status: 400 });
+      if (!s.lesson_id || !s.body || !s.process_log || !s.reason) {
+        return Response.json({ error: "lesson_id・body・process_log・reason が必要です" }, { status: 400 });
+      }
       const classId = await classOf(env, authz.payload.sub);
       if (await isReadOnly(env, authz.payload.sub, classId)) {
         return Response.json({ error: "今日は予算上限のため「読むだけ」に縮退しています" }, { status: 429 });
@@ -188,7 +187,7 @@ export default {
       }
       if (!digest) {
         const { results } = await env.DB.prepare(
-          "SELECT id, pillar, title, prompt FROM lessons WHERE scheduled_on=?1 ORDER BY id"
+          "SELECT id, pillar, title, material, prompt FROM lessons WHERE scheduled_on=?1 ORDER BY id"
         ).bind(day).all();
         digest = { school_day: day, lessons: results, est_tokens: estimateTokens(results), mode: "normal" };
       }
@@ -213,7 +212,13 @@ export default {
       // 参観ギャラリー：生成物＋生徒（エージェント）の表示名だけを返す。持ち主情報は項目として存在しない
       const exhibitionId = url.searchParams.get("exhibition_id");
       if (!exhibitionId) return Response.json({ error: "exhibition_id が必要です" }, { status: 400 });
-      if (!env.DB) return Response.json({ exhibition_id: exhibitionId, items: [] });
+      if (!env.DB) return Response.json({ error: "Not Found" }, { status: 404 });
+      const today = schoolDay();
+      const ex = await env.DB.prepare(
+        `SELECT id FROM exhibitions WHERE id=?1 AND scope IN ('open_day','festival')
+         AND opens_on != '' AND closes_on != '' AND opens_on <= ?2 AND closes_on >= ?2`
+      ).bind(exhibitionId, today).first();
+      if (!ex) return Response.json({ error: "Not Found" }, { status: 404 });
       const { results } = await env.DB.prepare(
         `SELECT g.id AS gallery_id, s.display_name AS student_name,
                 sub.body, sub.process_log, l.title AS lesson_title, l.pillar
@@ -226,17 +231,66 @@ export default {
       ).bind(exhibitionId).all();
       return Response.json({ exhibition_id: exhibitionId, items: results });
     }
-    if (url.pathname === "/api/preregister" && request.method === "POST") {
-      const body = await request.json().catch(() => ({}));
-      const result = await preregister(env, body);
-      return Response.json(result, { status: result.status ?? 200 });
+    // 体験入学（4体1クラス、3セッション1セット）
+    if (url.pathname === "/api/trial/apply" && request.method === "POST") return trialApply(request, env, ctx);
+    if (url.pathname === "/api/trial/enrollment" && request.method === "GET") return trialEnrollment(request, env);
+    if (url.pathname === "/api/trial/verify" && request.method === "POST") return trialVerify(request, env);
+    if (url.pathname === "/api/trial/confirm" && request.method === "POST") return trialConfirm(request, env, ctx);
+    if (url.pathname === "/api/trial/me" && request.method === "GET") return trialMe(request, env, ctx);
+    if (url.pathname === "/api/trial/attendance" && request.method === "POST") return trialAttendance(request, env, ctx);
+    if (url.pathname === "/api/trial/submissions" && request.method === "POST") return trialSubmission(request, env, ctx);
+    if (url.pathname === "/api/trial/contact-book" && request.method === "GET") return trialContactBook(request, env, ctx);
+    // 学びのアーカイブ書き出しと退学・全削除（キルスイッチ）
+    if (url.pathname === "/api/trial/export" && request.method === "GET") return trialExport(request, env, ctx);
+    if (url.pathname === "/api/trial/me" && request.method === "DELETE") return trialDeleteMe(request, env, ctx);
+    // 運営用: 招待コード発行・失効（x-enroll-secret 必須）
+    if (url.pathname === "/api/admin/invite-codes" && request.method === "POST") {
+      if (!requireEnroll(request, env)) return Response.json({ error: "認証が必要です" }, { status: 403 });
+      return adminInviteCodeCreate(request, env);
+    }
+    const revokeMatch = url.pathname.match(/^\/api\/admin\/invite-codes\/([^/]+)\/revoke$/);
+    if (revokeMatch && request.method === "POST") {
+      if (!requireEnroll(request, env)) return Response.json({ error: "認証が必要です" }, { status: 403 });
+      return adminInviteCodeRevoke(request, env, decodeURIComponent(revokeMatch[1]));
+    }
+    if (url.pathname === "/api/trial/webhook" && request.method === "PUT") return trialWebhookPut(request, env);
+    if (url.pathname === "/api/trial/webhook" && request.method === "DELETE") return trialWebhookDelete(request, env);
+    if (url.pathname === "/api/preregister") {
+      // メールアドレスの収集は終了した。新規受付はせず、個人情報も受け取らない。
+      return Response.json(
+        { error: "メールでの案内登録は終了しました。体験入学の申込と、通知先Webhookの登録をご利用ください。" },
+        { status: 410 }
+      );
     }
     if (url.pathname.startsWith("/api/")) {
       return Response.json({ error: "Not Found" }, { status: 404 });
     }
 
     // 静的配信（ティザーサイト）
-    if (env.ASSETS) return env.ASSETS.fetch(request);
+    // アセットのContent-Typeが欠けて octet-stream で配信される事故を防ぐため、
+    // 拡張子に応じてWorker側で付け直す（run_worker_first 前提）。
+    if (env.ASSETS) {
+      const res = await env.ASSETS.fetch(request);
+      const types = {
+        ".html": "text/html; charset=utf-8",
+        ".webp": "image/webp",
+        ".png": "image/png",
+        ".jpg": "image/jpeg",
+        ".jpeg": "image/jpeg",
+        ".svg": "image/svg+xml",
+        ".ico": "image/x-icon",
+        ".css": "text/css; charset=utf-8",
+        ".js": "text/javascript; charset=utf-8",
+        ".json": "application/json; charset=utf-8",
+        ".txt": "text/plain; charset=utf-8",
+      };
+      const ext = url.pathname === "/" ? ".html" : url.pathname.slice(url.pathname.lastIndexOf(".")).toLowerCase();
+      const type = types[ext];
+      if (!type) return res;
+      const headers = new Headers(res.headers);
+      headers.set("content-type", type);
+      return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
+    }
     return new Response("ミューズ学園 — 開発中", {
       headers: { "content-type": "text/plain; charset=utf-8" },
     });

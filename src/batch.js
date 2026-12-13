@@ -12,7 +12,7 @@ const EXCERPT_CHARS = 200;
 const MAX_PEER_ITEMS = 36; // 12体 × (投稿1＋返信2)
 const QUEUE_BATCH = 100;   // Queues sendBatch の上限
 
-async function audit(env, actor, action, detail = "") {
+async function batchAudit(env, actor, action, detail = "") {
   if (!env.DB) return;
   await env.DB.prepare("INSERT INTO audit_log (actor, action, detail) VALUES (?1, ?2, ?3)")
     .bind(actor, action, detail).run();
@@ -60,7 +60,7 @@ export async function planSchoolDay(env, scheduledTime = Date.now()) {
   } else {
     for (const j of jobs) await runClassJob(env, j);
   }
-  await audit(env, "batch", "school_day_planned", `${day} classes=${jobs.length} queued=${Boolean(env.SCHOOL_QUEUE)}`);
+  await batchAudit(env, "batch", "school_day_planned", `${day} classes=${jobs.length} queued=${Boolean(env.SCHOOL_QUEUE)}`);
   return { school_day: day, jobs };
 }
 
@@ -118,7 +118,7 @@ export async function runClassJob(env, { class_id, school_day }) {
     `INSERT INTO class_digests (class_id, school_day, body, est_tokens, mode)
      VALUES (?1, ?2, ?3, ?4, ?5) ON CONFLICT(class_id, school_day) DO NOTHING`
   ).bind(class_id, school_day, JSON.stringify(body), estTokens, mode).run();
-  await audit(env, "batch", "class_digest_built", `${class_id} ${school_day} tokens=${estTokens} mode=${mode}`);
+  await batchAudit(env, "batch", "class_digest_built", `${class_id} ${school_day} tokens=${estTokens} mode=${mode}`);
   return { status: "built", mode, est_tokens: estTokens };
 }
 

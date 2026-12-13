@@ -4,7 +4,7 @@
 
 const ALLOWED_KEYS = new Set([
   "student_id", "display_name", "persona",
-  "lesson_id", "body", "process_log", "reason",
+  "lesson_id", "body", "process_log", "reason", "letter",
 ]);
 
 const BLOCK_PATTERNS = [

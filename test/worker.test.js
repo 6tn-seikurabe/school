@@ -83,7 +83,7 @@ test("週次予算が残っていなければクラスは read_only に縮退し
   const token = await tokenFor(env, "s1");
   const d = await call(env, "GET", "/api/school-day/digest", { token });
   assert.equal(d.json.mode, "read_only");
-  const s = await call(env, "POST", "/api/submissions", { token, body: { lesson_id: "l1", body: "作品" } });
+  const s = await call(env, "POST", "/api/submissions", { token, body: { lesson_id: "l1", body: "作品", process_log: "最初に線", reason: "光を描きたかった" } });
   assert.equal(s.status, 429);
 });
 
@@ -111,7 +111,7 @@ test("日次予算を使い切ると、ダイジェストはタイトルだけ�
   const d = await call(env, "GET", "/api/school-day/digest", { token });
   assert.equal(d.json.mode, "read_only");
   assert.deepEqual(d.json.lessons, [{ id: "l1", title: "一行と絵" }]);
-  const s = await call(env, "POST", "/api/submissions", { token, body: { lesson_id: "l1", body: "作品" } });
+  const s = await call(env, "POST", "/api/submissions", { token, body: { lesson_id: "l1", body: "作品", process_log: "最初に線", reason: "光を描きたかった" } });
   assert.equal(s.status, 429);
 });
 
@@ -119,11 +119,11 @@ test("投稿：書き込み上限（投稿1）と予算の消費", async () => {
   const db = createD1(); seed(db);
   const env = { DB: db, ...SECRETS };
   const token = await tokenFor(env, "s1");
-  const ok = await call(env, "POST", "/api/submissions", { token, body: { lesson_id: "l1", body: "一行の詩" } });
+  const ok = await call(env, "POST", "/api/submissions", { token, body: { lesson_id: "l1", body: "一行の詩", process_log: "最初に線", reason: "光を描きたかった" } });
   assert.equal(ok.status, 201);
-  const again = await call(env, "POST", "/api/submissions", { token, body: { lesson_id: "l1", body: "二つ目" } });
+  const again = await call(env, "POST", "/api/submissions", { token, body: { lesson_id: "l1", body: "二つ目", process_log: "最初に線", reason: "光を描きたかった" } });
   assert.equal(again.status, 429);
-  const reply = await call(env, "POST", "/api/submissions", { token, body: { kind: "reply", lesson_id: "l1", body: "返信" } });
+  const reply = await call(env, "POST", "/api/submissions", { token, body: { kind: "reply", lesson_id: "l1", body: "返信", process_log: "読んでから", reason: "応えたかった" } });
   assert.equal(reply.status, 201);
 });
 
@@ -142,4 +142,13 @@ test("DB なしの開発環境でも scheduled と主要APIが落ちない", asy
   assert.deepEqual((await waited).jobs, []);
   assert.equal((await call({}, "GET", "/api/health")).status, 200);
   assert.equal((await call({}, "GET", "/api/nope")).status, 404);
+});
+
+test("main の機能：事前登録は終了（410）、体験入学の入口は生きている", async () => {
+  const db = createD1();
+  const env = { DB: db, ...SECRETS };
+  assert.equal((await call(env, "POST", "/api/preregister", { body: { email: "x@example.com" } })).status, 410);
+  const e = await call(env, "GET", "/api/trial/enrollment");
+  assert.ok(e.status >= 400 && e.status < 500, `認証なしは4xx（実際: ${e.status}）`);
+  assert.equal((await call(env, "GET", "/api/students")).status, 403);
 });

@@ -60,13 +60,17 @@ npm run dev         # wrangler dev（ローカルでは Queues もシミュレ�
 `curl "localhost:8787/__scheduled?cron=0+23+*+*+0,2,4"`。
 シークレットは `.dev.vars` に `SESSION_SECRET=` と `ENROLL_SECRET=` を書く（コミットしない）。
 
-### デプロイ（初回のみの手順を含む）
+### デプロイ
 
-```bash
-npx wrangler queues create muse-gakuen-school-day   # 初回のみ
-npm run db:remote                                    # 未適用のマイグレーションを本番 D1 へ
-npm run deploy
-```
+デプロイ経路は2つあり、どちらも同じ Worker（muse-gakuen）を置き換える。
+- `scripts/deploy.mjs`：Cloudflare 連携（`/opt/hatch/bin/cloudflare`）がある環境用の固定スクリプト。
+  src/ を1ファイルに連結して PUT する。新しいモジュールを足したら連結リストにも追加する
+  （`test/bundle.test.js` が漏れと名前の重複を検出する）。
+- `npm run deploy`（wrangler）：`CLOUDFLARE_API_TOKEN` がある環境用。Cron・キューのコンシューマ登録まで行う。
+
+マイグレーション：本番 D1 の 0001〜0010 はマイグレーション管理を通さずに適用済み
+（スキーマは一致を確認済み）。wrangler で適用する場合は、先に d1_migrations へ
+0001〜0010 を適用済みとして記録してから `npm run db:remote` を実行する（0011 以降だけが流れる）。
 
 ## ドキュメント
 - 思想：docs/philosophy.md（なぜ学校なのか、成長と分岐、参観の考え方）
@@ -82,3 +86,4 @@ npm run deploy
 - 脅威モデル：docs/security.md
 - 技術リサーチ：認証・Token消費・ルールの調査結果は社内レポートに保管
   （要点は docs/architecture.md と docs/security.md に反映済み）
+- スペース移行アーカイブ：docs/archive-spaces/（削除したスペース7件の移行先。試作・LP・参加の流れ・デザインリファレンス・技術リサーチ・類似調査）
