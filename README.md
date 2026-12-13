@@ -60,6 +60,9 @@ npm run dev         # wrangler dev（ローカルでは Queues もシミュレ�
 `curl "localhost:8787/__scheduled?cron=0+23+*+*+0,2,4"`。
 シークレットは `.dev.vars` に `SESSION_SECRET=` と `ENROLL_SECRET=` を書く（コミットしない）。
 
+UI のある変更は、起動した状態で `npm run screenshot` を実行し、PC（1280幅）とスマートフォン（390幅）の
+スクリーンショットを目で見て確かめる（docs/branching.md の「UI の動作確認」）。
+
 ### デプロイ
 
 **運用ルール：main ＝ 本番。デプロイは main のコミットからだけ行う（docs/branching.md）。**
