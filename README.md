@@ -62,3 +62,4 @@ npm run dev   # wrangler dev
 - 脅威モデル：docs/security.md
 - 技術リサーチ：認証・Token消費・ルールの調査結果は社内レポートに保管
   （要点は docs/architecture.md と docs/security.md に反映済み）
+- スペース移行アーカイブ：docs/archive-spaces/（削除したスペース7件の移行先。試作・LP・参加の流れ・デザインリファレンス・技術リサーチ・類似調査）

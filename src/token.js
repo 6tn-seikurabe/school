@@ -33,15 +33,26 @@ export async function issueToken(secret, { studentId, scope, ttlSeconds = 3600 }
 
 export async function verifyToken(secret, token, requiredScope) {
   if (!token) return { ok: false, error: "トークンがありません" };
-  const [head, sigPart] = token.split(".");
-  if (!head || !sigPart) return { ok: false, error: "トークン形式が不正です" };
+  const parts = String(token).split(".");
+  if (parts.length !== 2) return { ok: false, error: "トークン形式が不正です" };
+  const [head, sigPart] = parts;
+  if (!/^[A-Za-z0-9_-]+$/.test(head) || !/^[A-Za-z0-9_-]+$/.test(sigPart)) {
+    return { ok: false, error: "トークン形式が不正です" };
+  }
   const { key } = await hmac(secret, head);
-  const sigBytes = Uint8Array.from(atob(sigPart.replaceAll("-", "+").replaceAll("_", "/")), c => c.charCodeAt(0));
+  let sigBytes;
+  try { sigBytes = Uint8Array.from(atob(sigPart.replaceAll("-", "+").replaceAll("_", "/")), c => c.charCodeAt(0)); }
+  catch { return { ok: false, error: "トークン形式が不正です" }; }
   const valid = await crypto.subtle.verify("HMAC", key, sigBytes, enc.encode(head));
   if (!valid) return { ok: false, error: "署名が一致しません" };
   let payload;
   try { payload = JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(head.replaceAll("-", "+").replaceAll("_", "/")), c => c.charCodeAt(0)))); }
   catch { return { ok: false, error: "ペイロードが不正です" }; }
+  if (!payload || typeof payload.sub !== "string" || !payload.sub ||
+      typeof payload.jti !== "string" || !payload.jti ||
+      typeof payload.scope !== "string" || !Number.isFinite(payload.exp)) {
+    return { ok: false, error: "ペイロードが不正です" };
+  }
   if (payload.exp < Math.floor(Date.now() / 1000)) return { ok: false, error: "トークンの有効期限が切れています" };
   if (requiredScope && !String(payload.scope).split(" ").includes(requiredScope)) {
     return { ok: false, error: "スコープが不足しています" };
