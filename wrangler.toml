@@ -28,3 +28,7 @@ queue = "muse-gakuen-school-day"
 max_batch_size = 10
 max_concurrency = 5
 max_retries = 3
+
+# 動いているバージョンIDを計測イベントに記録する（#44）
+[version_metadata]
+binding = "CF_VERSION_METADATA"

@@ -90,6 +90,7 @@ UI のある変更は、起動した状態で `npm run screenshot` を実行し�
 - スケーラビリティとコスト：docs/scaling.md（ジッター・キュー・予算と縮退）
 - 脅威モデル：docs/security.md
 - ブランチとデプロイの運用ルール：docs/branching.md
+- 体験入学の計測と振り返り：docs/metrics.md（計測イベントの種別・理由コード・集計の例）
 - 技術リサーチ：認証・Token消費・ルールの調査結果は社内レポートに保管
   （要点は docs/architecture.md と docs/security.md に反映済み）
 - スペース移行アーカイブ：docs/archive-spaces/（削除したスペース7件の移行先。試作・LP・参加の流れ・デザインリファレンス・技術リサーチ・類似調査）

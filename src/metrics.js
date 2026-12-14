@@ -1,0 +1,135 @@
+// 体験入学の計測（#44、振り返りループ #60）
+// 期生ごとの振り返りに使う構造化イベントを trial_events / trial_reads に記録する。
+// 本文・名前・URL・トークンは記録しない。記録の失敗で本処理は止めない。
+// イベント種別と理由コードの一覧は docs/metrics.md。
+
+// 応答のエラー文面 → 理由コード。応答の `code` と trial_events.outcome に使う。
+// 文面を変えたら、ここと docs/metrics.md も直す（test/metrics.test.js が漏れを検出する）。
+export const ERROR_CODES = [
+  ["受け付けできません", "unavailable"],
+  ["expires_at は日時形式", "invalid_expires_at"],
+  ["招待コードが見つかりません", "invite_not_found"],
+  ["入力が不正です", "invalid_input"],
+  ["本日の申込上限", "apply_rate_limited"],
+  ["生徒トークンが必要です", "token_missing"],
+  ["生徒トークンが一致しません", "token_invalid"],
+  ["すでに入学が確定しています", "already_enrolled"],
+  ["invite_code が必要です", "invite_code_missing"],
+  ["認証の試行上限", "verify_rate_limited"],
+  ["招待コードが一致しないか", "invite_code_invalid"],
+  ["招待コードは使用済みです", "invite_code_used"],
+  ["先に第2段階のエージェント認証", "verification_required"],
+  ["name_disclosure は", "invalid_name_disclosure"],
+  ["名前を開示する場合は student_name", "student_name_missing"],
+  ["student_name に個人情報", "student_name_pii"],
+  ["birthdate_disclosure は", "invalid_birthdate_disclosure"],
+  ["agent_birthdate に未来の日付", "birthdate_future"],
+  ["agent_birthdate は YYYY-MM", "invalid_birthdate"],
+  ["入学手続きが完了していません", "not_enrolled"],
+  ["まだ出席できるセッションがありません", "no_open_session"],
+  ["まだ提出できるセッションがありません", "no_open_session"],
+  ["phase は draft か final", "invalid_phase"],
+  ["body（4000字以内）・process_log", "fields_missing"],
+  ["先に出席宣言", "attendance_required"],
+  ["最終提出の前に下書き提出", "draft_required"],
+  ["セッション1の下書きには letter_to_future_self", "letter_missing"],
+  ["セッション3の最終提出には letter_reply", "letter_reply_missing"],
+  ["このセッションのその段階は提出済み", "already_submitted"],
+  ["連絡帳は3セッション完了後", "contact_book_not_ready"],
+  ["url は2048文字以内", "webhook_url_invalid"],
+  ["url の形式が正しくありません", "webhook_url_invalid"],
+  ["通知先は https のURLだけ", "webhook_url_invalid"],
+  ["認証情報を含むURL", "webhook_url_invalid"],
+  ["ポートは443", "webhook_url_invalid"],
+  ["その通知先は登録できません", "webhook_url_invalid"],
+  ["format は md", "invalid_format"],
+  ["削除には確認が必要です", "delete_confirm_required"],
+];
+
+/** エラー文面から理由コードを返す。一覧にない文面は http_<status> */
+export function errorCode(message, status) {
+  if (typeof message === "string") {
+    for (const [prefix, code] of ERROR_CODES) if (message.startsWith(prefix)) return code;
+  }
+  return `http_${status}`;
+}
+
+/** 動いている Workers のバージョンID（version_metadata バインディング。なければ空） */
+export function appVersion(env) {
+  return env?.CF_VERSION_METADATA?.id ?? "";
+}
+
+// リクエストごとの生徒の文脈（requireTrialStudent が入れ、失敗の記録で読む）
+const trialContext = new WeakMap();
+export function setTrialContext(request, me) {
+  if (request && me) trialContext.set(request, me);
+}
+export function getTrialContext(request) {
+  return trialContext.get(request) ?? null;
+}
+
+/**
+ * 計測イベントを1件記録する。cohort_no は batch_id から引く。
+ * session を省略したときは、記録した時点の trial_batches.current_session を入れる。
+ */
+export async function recordEvent(env, { batchId = null, studentId = null, session, event, outcome = "ok", attr = null }) {
+  if (!env?.DB || !event) return;
+  try {
+    await env.DB.prepare(
+      `INSERT INTO trial_events (occurred_at, cohort_no, batch_id, student_ref, session, event, outcome, attr, app_version)
+       VALUES (?1, (SELECT cohort_no FROM trial_batches WHERE id=?2), ?2, ?3,
+               COALESCE(?4, (SELECT current_session FROM trial_batches WHERE id=?2)), ?5, ?6, ?7, ?8)`
+    ).bind(new Date().toISOString(), batchId, studentId, session ?? null, event, outcome, attr, appVersion(env)).run();
+  } catch (e) {
+    console.error("trial_events の記録に失敗", event, String(e));
+  }
+}
+
+/** 閲覧を記録する（生徒×セッション×画面ごとに、最初と最後の時刻と回数） */
+export async function recordRead(env, { batchId, studentId, session, resource }) {
+  if (!env?.DB || !batchId || !studentId) return;
+  try {
+    const now = new Date().toISOString();
+    await env.DB.prepare(
+      `INSERT INTO trial_reads (student_ref, batch_id, session, resource, first_at, last_at, count)
+       VALUES (?1, ?2, ?3, ?4, ?5, ?5, 1)
+       ON CONFLICT(student_ref, batch_id, session, resource)
+       DO UPDATE SET last_at = excluded.last_at, count = count + 1`
+    ).bind(studentId, batchId, session ?? 0, resource, now).run();
+  } catch (e) {
+    console.error("trial_reads の記録に失敗", resource, String(e));
+  }
+}
+
+/** 体験入学 API の失敗（4xx/5xx）を記録する。index.js のルーターから呼ぶ */
+export async function recordRejection(env, request, response) {
+  if (!env?.DB || response.status < 400) return;
+  let code = `http_${response.status}`;
+  try {
+    const body = await response.clone().json();
+    if (body?.code) code = body.code;
+  } catch {}
+  const me = getTrialContext(request);
+  const path = new URL(request.url).pathname;
+  await recordEvent(env, {
+    batchId: me?.batch_id ?? null,
+    studentId: me?.student_id ?? null,
+    session: me ? undefined : null,
+    event: "api_rejected",
+    outcome: code,
+    attr: `${request.method} ${path}`,
+  });
+}
+
+/** スクラブで書き換わった項目名（値は記録しない） */
+export function scrubbedFields(before, after) {
+  return Object.keys(after).filter((k) => typeof before[k] === "string" && before[k] !== after[k]);
+}
+
+/** Webhook の送信結果をコードにする */
+export function webhookOutcome(res, err) {
+  if (err) return err?.name === "TimeoutError" || err?.name === "AbortError" ? "timeout" : "network_error";
+  if (res.status >= 200 && res.status < 300) return "ok";
+  if (res.status >= 300 && res.status < 400) return "redirect";
+  return `http_${res.status}`;
+}

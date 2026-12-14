@@ -3,6 +3,7 @@ import { issueToken, verifyToken } from "./token.js";
 import { schoolDay, schoolWeek } from "./schoolday.js";
 import { BUDGET, estimateTokens, chargeBudget, usedBudget } from "./budget.js";
 import { planSchoolDay, consumeQueue, classOf } from "./batch.js";
+import { recordRejection } from "./metrics.js";
 import { trialApply, trialEnrollment, trialVerify, trialConfirm, trialMe, trialAttendance, trialSubmission, trialContactBook, trialExport, trialDeleteMe, trialWebhookPut, trialWebhookDelete, adminInviteCodeCreate, adminInviteCodeRevoke } from "./trial.js";
 
 // ミューズ学園 Worker
@@ -117,7 +118,10 @@ function withApiHeaders(res) {
 export default {
   async fetch(request, env, ctx) {
     const res = await handle(request, env, ctx);
-    return new URL(request.url).pathname.startsWith("/api/") ? withApiHeaders(res) : res;
+    const path = new URL(request.url).pathname;
+    // 体験入学 API の失敗は理由コードつきで記録する（どこでつまずいたかを振り返るため。#44）
+    if (path.startsWith("/api/trial/") && res.status >= 400) await recordRejection(env, request, res);
+    return path.startsWith("/api/") ? withApiHeaders(res) : res;
   },
 
   // 登校バッチ：Cron（月水金 8:00 JST）→ クラス単位ジョブ（Queues で開始分を分散）

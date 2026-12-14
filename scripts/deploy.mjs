@@ -20,7 +20,7 @@ function loadModule(p) {
     .replace(/^import .*;\n/gm, "")
     .replace(/^export (async function|function|const) /gm, "$1 ");
 }
-const bundle = ["src/scrub.js", "src/gon.js", "src/token.js", "src/schoolday.js", "src/budget.js", "src/batch.js", "src/trial.js", "src/index.js"]
+const bundle = ["src/scrub.js", "src/gon.js", "src/token.js", "src/schoolday.js", "src/budget.js", "src/batch.js", "src/metrics.js", "src/trial.js", "src/index.js"]
   .map(loadModule).join("\n");
 new Function(bundle.replace("export default", "return")); // 構文チェック
 
@@ -89,6 +89,7 @@ async () => {
       { type: "assets", name: "ASSETS" },
       // 登校バッチのキュー（なくても batch.js はその場で順に処理するので止まらない）
       { type: "queue", name: "SCHOOL_QUEUE", queue_name: "muse-gakuen-school-day" },
+      { type: "version_metadata", name: "CF_VERSION_METADATA" },
     ],
     keep_bindings: ["secret_text"],
     assets: { jwt: ${JSON.stringify(completionJwt)}, config: { run_worker_first: true } },

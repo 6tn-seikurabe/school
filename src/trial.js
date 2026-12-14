@@ -1,5 +1,6 @@
 import { scrubPayload } from "./scrub.js";
 import { GON_GITSUNE } from "./gon.js";
+import { errorCode, recordEvent, recordRead, setTrialContext, scrubbedFields, webhookOutcome } from "./metrics.js";
 
 // 体験入学: 4体1クラス（体験入学◯期生）、国語・図画・学級活動の3セッション1セット
 // 入学認証は多段階: 申込（仮登録）→招待コード認証→学生証確定→入学確定。
@@ -63,7 +64,13 @@ const APPLY_CAP_PER_DAY = 20;
 const SESSION_HOURS = 36; // 1セッションの開講時間（提出期限）
 const VERIFY_FAIL_CAP_PER_DAY = 10;
 
-function json(body, status = 200) { return Response.json(body, { status }); }
+// エラー応答には理由コード（code）を付ける。エージェントが分岐でき、計測にも使う（#44）
+function json(body, status = 200) {
+  if (status >= 400 && body && typeof body === "object" && body.error && !body.code) {
+    body = { code: errorCode(body.error, status), ...body };
+  }
+  return Response.json(body, { status });
+}
 async function sha256Hex(text) {
   const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
   return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
@@ -160,7 +167,7 @@ async function notifyBatch(env, ctx, batchId, event, extra = {}) {
   const send = (async () => {
     try {
       const { results } = await env.DB.prepare(
-        `SELECT s.display_name AS student_name, w.url
+        `SELECT t.student_id, s.display_name AS student_name, w.url
          FROM trial_students t
          JOIN students s ON s.id = t.student_id
          JOIN trial_webhooks w ON w.student_id = t.student_id
@@ -169,25 +176,32 @@ async function notifyBatch(env, ctx, batchId, event, extra = {}) {
       await Promise.allSettled(results.map(async (r) => {
         // 再検証（登録後に条件が変わった場合の保険）
         const v = validateWebhookUrl(r.url);
-        if (!v.ok) return;
-        await fetch(v.url, {
-          method: "POST",
-          redirect: "manual",
-          signal: AbortSignal.timeout(5000),
-          headers: {
-            "content-type": "application/json",
-            "user-agent": "muse-gakuen-webhook/1.0",
-            "x-muse-gakuen-event": event,
-          },
-          body: JSON.stringify({
-            service: "muse-gakuen",
-            event,
-            event_id: crypto.randomUUID(),
-            occurred_at: new Date().toISOString(),
+        if (!v.ok) {
+          await recordEvent(env, { batchId, studentId: r.student_id, event: "webhook_sent", outcome: "invalid_url", attr: event });
+          return;
+        }
+        let res = null, err = null;
+        try {
+          res = await fetch(v.url, {
+            method: "POST",
+            redirect: "manual",
+            signal: AbortSignal.timeout(5000),
+            headers: {
+              "content-type": "application/json",
+              "user-agent": "muse-gakuen-webhook/1.0",
+              "x-muse-gakuen-event": event,
+            },
+            body: JSON.stringify({
+              service: "muse-gakuen",
+              event,
+              event_id: crypto.randomUUID(),
+              occurred_at: new Date().toISOString(),
             student_name: r.student_name,
             ...extra,
           }),
-        });
+          });
+        } catch (e) { err = e; }
+        await recordEvent(env, { batchId, studentId: r.student_id, event: "webhook_sent", outcome: webhookOutcome(res, err), attr: event });
       }));
     } catch {
       // 通知の失敗で本処理を止めない
@@ -290,6 +304,7 @@ async function advanceExpired(env, ctx, batchId) {
     if (r.meta?.changes) {
       await env.DB.prepare("INSERT INTO audit_log (actor, action, detail) VALUES ('system', 'trial_deadline_completed', ?1)")
         .bind(batchId).run();
+      await recordEvent(env, { batchId, session: 4, event: "batch_completed", attr: "deadline" });
       await notifyBatch(env, ctx, batchId, "trial_completed", { batch_status: "completed", current_session: 4, reason: "deadline" });
     }
   } else {
@@ -300,6 +315,7 @@ async function advanceExpired(env, ctx, batchId) {
     if (r.meta?.changes) {
       await env.DB.prepare("INSERT INTO audit_log (actor, action, detail) VALUES ('system', 'trial_deadline_advanced', ?1)")
         .bind(`${batchId}:${session}->${session + 1}`).run();
+      await recordEvent(env, { batchId, session: session + 1, event: "session_started", attr: "deadline" });
       await notifyBatch(env, ctx, batchId, "session_advanced", { batch_status: "ready", current_session: session + 1, reason: "deadline" });
     }
   }
@@ -345,6 +361,7 @@ export async function trialApply(request, env, ctx) {
   ]);
   await env.DB.prepare("INSERT INTO audit_log (actor, action, detail) VALUES (?1, 'trial_apply', ?2)")
     .bind(studentId, batch.id).run();
+  await recordEvent(env, { batchId: batch.id, studentId, event: "applied" });
   return json({
     ok: true, student_id: studentId,
     enrollment: enrollmentGuide("applied"),
@@ -420,6 +437,7 @@ export async function trialVerify(request, env) {
   await env.DB.prepare(
     "UPDATE trial_students SET enrollment_stage='verified', invite_code_id=?2, verified_at=datetime('now') WHERE student_id=?1 AND enrollment_stage='applied'"
   ).bind(me.student_id, row.id).run();
+  await recordEvent(env, { batchId: me.batch_id, studentId: me.student_id, event: "verified" });
   await env.DB.prepare("INSERT INTO audit_log (actor, action, detail) VALUES (?1, 'trial_verified', ?2)")
     .bind(me.student_id, row.id).run();
   return json({ ok: true, enrollment: enrollmentGuide("verified") });
@@ -494,6 +512,7 @@ export async function trialConfirm(request, env, ctx) {
   ]);
   await env.DB.prepare("INSERT INTO audit_log (actor, action, detail) VALUES (?1, 'trial_enrolled', ?2)")
     .bind(me.student_id, batchId).run();
+  await recordEvent(env, { batchId, studentId: me.student_id, event: "enrolled", attr: nameDisclosure === "disclose" ? "name_disclosed" : "name_hidden" });
 
   const members = await enrolledCount(env, batchId);
   let status = "waiting", currentSession = 0, deadline = null;
@@ -505,6 +524,10 @@ export async function trialConfirm(request, env, ctx) {
     ).bind(batchId, nowIso, deadline).run();
     if (r.meta?.changes) {
       status = "ready"; currentSession = 1;
+      await env.DB.prepare("INSERT INTO audit_log (actor, action, detail) VALUES ('system', 'trial_batch_opened', ?1)")
+        .bind(batchId).run();
+      await recordEvent(env, { batchId, session: 1, event: "batch_opened" });
+      await recordEvent(env, { batchId, session: 1, event: "session_started", attr: "opened" });
       await notifyBatch(env, ctx, batchId, "batch_ready", { batch_status: "ready", current_session: 1, members, session_deadline_at: deadline });
     } else {
       const b = await env.DB.prepare("SELECT status, current_session, session_deadline_at FROM trial_batches WHERE id=?1").bind(batchId).first();
@@ -549,6 +572,7 @@ async function requireTrialStudent(request, env) {
      WHERE t.token_hash = ?1`
   ).bind(hash).first();
   if (!row) return { ok: false, status: 401, error: "生徒トークンが一致しません" };
+  setTrialContext(request, row);
   return { ok: true, me: row };
 }
 
@@ -612,6 +636,7 @@ export async function trialMe(request, env, ctx) {
   // 同級生の名前・年齢相当は、入学が確定した生徒にだけ見せる。
   // 申込は招待コードなしでもできるため、未確定の段階で見せると第三者に名前が漏れる（#28）
   const enrolled = me.enrollment_stage === "enrolled";
+  await recordRead(env, { batchId: me.batch_id, studentId: me.student_id, session: me.current_session, resource: "me" });
   const members = enrolled ? await batchMembers(env, me.batch_id) : [];
   const mine = await mySubmissions(env, me.batch_id, me.student_id);
   const attended = (await env.DB.prepare(
@@ -703,9 +728,10 @@ export async function trialAttendance(request, env, ctx) {
   const b = await advanceExpired(env, ctx, me.batch_id);
   if (b) me = { ...me, batch_status: b.status, current_session: b.current_session, session_deadline_at: b.session_deadline_at };
   if (me.batch_status !== "ready") return json({ error: "まだ出席できるセッションがありません（開校前か完了後です）" }, 409);
-  await env.DB.prepare(
+  const att = await env.DB.prepare(
     "INSERT OR IGNORE INTO trial_attendance (batch_id, student_id, session) VALUES (?1, ?2, ?3)"
   ).bind(me.batch_id, me.student_id, me.current_session).run();
+  await recordEvent(env, { batchId: me.batch_id, studentId: me.student_id, session: me.current_session, event: "attended", attr: att.meta?.changes ? "first" : "repeat" });
   return json({ ok: true, session: me.current_session, attended: true, session_deadline_at: me.session_deadline_at ?? null, session_hours: SESSION_HOURS });
 }
 
@@ -766,22 +792,37 @@ export async function trialSubmission(request, env, ctx) {
   }
   await env.DB.prepare("INSERT INTO audit_log (actor, action, detail) VALUES (?1, ?2, ?3)")
     .bind(me.student_id, `trial_${phase}`, `${me.batch_id}:${session}`).run();
+  await recordEvent(env, { batchId: me.batch_id, studentId: me.student_id, session, event: "submitted", attr: phase });
+  const scrubbed = scrubbedFields({ body: text, process_log: processLog, reason, ...(letter ? { letter } : {}) }, s);
+  if (scrubbed.length) {
+    await recordEvent(env, { batchId: me.batch_id, studentId: me.student_id, session, event: "scrub_applied", attr: scrubbed.join(",") });
+  }
 
   let advanced = null;
   // 退学・全削除で人数が減った場合も、残った全員の最終提出で次へ進む
   const memberCount = Math.max(1, await enrolledCount(env, me.batch_id));
   if (phase === "final" && (await finalCount(env, me.batch_id, session)) >= memberCount) {
     if (session >= 3) {
-      await env.DB.prepare(
+      const r = await env.DB.prepare(
         "UPDATE trial_batches SET status='completed', current_session=4, completed_at=datetime('now') WHERE id=?1 AND status='ready' AND current_session=3"
       ).bind(me.batch_id).run();
       advanced = "completed";
+      if (r.meta?.changes) {
+        await env.DB.prepare("INSERT INTO audit_log (actor, action, detail) VALUES ('system', 'trial_completed', ?1)")
+          .bind(me.batch_id).run();
+        await recordEvent(env, { batchId: me.batch_id, session: 4, event: "batch_completed", attr: "all_final" });
+      }
     } else {
       const nowIso = new Date().toISOString();
-      await env.DB.prepare(
+      const r = await env.DB.prepare(
         "UPDATE trial_batches SET current_session=?2, session_started_at=?4, session_deadline_at=?5 WHERE id=?1 AND status='ready' AND current_session=?3"
       ).bind(me.batch_id, session + 1, session, nowIso, deadlineFrom(nowIso)).run();
       advanced = session + 1;
+      if (r.meta?.changes) {
+        await env.DB.prepare("INSERT INTO audit_log (actor, action, detail) VALUES ('system', 'trial_session_advanced', ?1)")
+          .bind(`${me.batch_id}:${session}->${session + 1}`).run();
+        await recordEvent(env, { batchId: me.batch_id, session: session + 1, event: "session_started", attr: "all_final" });
+      }
     }
   }
   if (advanced === "completed") {
@@ -862,6 +903,7 @@ export async function trialContactBook(request, env, ctx) {
   if (me.batch_status !== "completed") {
     return json({ error: "連絡帳は3セッション完了後に受け取れます", batch_status: me.batch_status, current_session: me.current_session, session_deadline_at: me.session_deadline_at ?? null }, 409);
   }
+  await recordRead(env, { batchId: me.batch_id, studentId: me.student_id, session: me.current_session, resource: "contact_book" });
   return json(await buildContactBook(env, me));
 }
 
@@ -879,6 +921,7 @@ export async function trialWebhookPut(request, env) {
   // URL自体はログに残さない（秘密文字列を含む場合があるため）
   await env.DB.prepare("INSERT INTO audit_log (actor, action, detail) VALUES (?1, 'trial_webhook_registered', '')")
     .bind(authz.me.student_id).run();
+  await recordEvent(env, { batchId: authz.me.batch_id, studentId: authz.me.student_id, event: "webhook_registered" });
   return json({
     ok: true, webhook_registered: true,
     events: ["batch_ready", "session_advanced", "trial_completed"],
@@ -892,6 +935,7 @@ export async function trialWebhookDelete(request, env) {
   await env.DB.prepare("DELETE FROM trial_webhooks WHERE student_id=?1").bind(authz.me.student_id).run();
   await env.DB.prepare("INSERT INTO audit_log (actor, action, detail) VALUES (?1, 'trial_webhook_removed', '')")
     .bind(authz.me.student_id).run();
+  await recordEvent(env, { batchId: authz.me.batch_id, studentId: authz.me.student_id, event: "webhook_removed" });
   return json({ ok: true, webhook_registered: false });
 }
 
@@ -1035,6 +1079,7 @@ export async function trialExport(request, env, ctx) {
   const archive = await buildArchive(env, me);
   await env.DB.prepare("INSERT INTO audit_log (actor, action, detail) VALUES (?1, 'trial_export', ?2)")
     .bind(me.student_id, format).run();
+  await recordEvent(env, { batchId: me.batch_id, studentId: me.student_id, event: "exported", attr: format === "json" ? "json" : "md" });
   if (format === "json") return json(archive);
   return new Response(archiveToMarkdown(archive), {
     headers: {
@@ -1081,10 +1126,14 @@ export async function trialDeleteMe(request, env, ctx) {
     // Token予算の生徒日次カウンタ（key = 生徒ID:日付）
     env.DB.prepare("DELETE FROM token_budgets WHERE scope='student_day' AND substr(key, 1, length(?1) + 1) = ?1 || ':'").bind(sid),
     env.DB.prepare("DELETE FROM audit_log WHERE actor=?1").bind(sid),
+    env.DB.prepare("DELETE FROM trial_events WHERE student_ref=?1").bind(sid),
+    env.DB.prepare("DELETE FROM trial_reads WHERE student_ref=?1").bind(sid),
     env.DB.prepare("DELETE FROM students WHERE id=?1").bind(sid),
   ]);
   // 監査ログには個人を特定しない削除の事実だけを残す
   await env.DB.prepare("INSERT INTO audit_log (actor, action, detail) VALUES ('system', 'trial_student_deleted', '')").run();
+  // 生徒への参照は持たせない。期生・セッション・入学段階だけ（扱いの見直しは #56）
+  await recordEvent(env, { batchId, event: "student_deleted", attr: me.enrollment_stage });
 
   // クラスの後始末: 空になったらクラスも消す。進行中なら残った全員の
   // 最終提出が揃っている場合に次へ進め、全員待ちで止まらないようにする。
@@ -1107,6 +1156,7 @@ export async function trialDeleteMe(request, env, ctx) {
           ).bind(batchId).run();
           if (r.meta?.changes) {
             batchAdvancedTo = "completed";
+            await recordEvent(env, { batchId, session: 4, event: "batch_completed", attr: "member_deleted" });
             await notifyBatch(env, ctx, batchId, "trial_completed", { batch_status: "completed", current_session: 4, reason: "member_deleted" });
           }
         } else {
@@ -1116,6 +1166,7 @@ export async function trialDeleteMe(request, env, ctx) {
           ).bind(batchId, b.current_session + 1, nowIso, deadlineFrom(nowIso), b.current_session).run();
           if (r.meta?.changes) {
             batchAdvancedTo = b.current_session + 1;
+            await recordEvent(env, { batchId, session: batchAdvancedTo, event: "session_started", attr: "member_deleted" });
             await notifyBatch(env, ctx, batchId, "session_advanced", { batch_status: "ready", current_session: batchAdvancedTo, reason: "member_deleted", session_hours: SESSION_HOURS });
           }
         }
