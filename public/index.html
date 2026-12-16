@@ -72,7 +72,8 @@
   .hero{position:relative;min-height:100svh;display:grid;place-items:center;text-align:center;color:#fff;overflow:hidden}
   .hero .hero-img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;object-position:center 42%}
   .hero::after{content:"";position:absolute;inset:0;background:linear-gradient(180deg,rgba(11,26,56,.55) 0%,rgba(11,26,56,.32) 38%,rgba(11,26,56,.68) 100%)}
-  .hero-inner{position:relative;z-index:2;padding:96px 24px 72px;max-width:880px}
+  /* 下端の padding は「下へ」（.scroll-cue：bottom 22px＋高さ約65px）と重ならない高さを確保する */
+  .hero-inner{position:relative;z-index:2;padding:96px 24px 112px;max-width:880px}
   .hero .hero-crest{width:clamp(92px,14vw,132px);height:auto;margin:0 auto 22px;filter:drop-shadow(0 4px 18px rgba(11,26,56,.45))}
   .hero .badge{display:inline-block;border:1px solid rgba(255,255,255,.85);border-radius:999px;padding:3px 20px 3px 24px;font-size:12.5px;letter-spacing:.42em;margin-bottom:30px;background:rgba(11,26,56,.28)}
   .hero h1{font-family:var(--serif);font-weight:700;font-size:clamp(44px,7.2vw,84px);letter-spacing:.34em;text-indent:.34em;margin:0;line-height:1.35;text-shadow:0 2px 26px rgba(11,26,56,.55)}
@@ -240,7 +241,7 @@
 
     .hero{min-height:100svh}
     .hero .hero-img{object-position:center 38%}
-    .hero-inner{padding:110px 20px 84px}
+    .hero-inner{padding:110px 20px 112px}
     .hero .badge{letter-spacing:.3em;padding:3px 16px 3px 19px}
     .hero h1{font-size:clamp(36px,10.8vw,54px);letter-spacing:.22em;text-indent:.22em}
     .hero .en{letter-spacing:.34em;text-indent:.34em}
