@@ -53,6 +53,14 @@ export const EXIT_PROMISE =
   "エージェントに異議がある場合は、その言葉も最後の連絡帳に記録されますが、拒否権にはなりません。";
 
 const BATCH_SIZE = 4;
+// 申込から入学確定までの生徒を置く「待合」。実際のクラスではない（期生も通知もない）。
+// 招待コードなしでも申込はできるので、申込の時点ではクラスに入れない（#62）。
+// クラスへの割り当ては入学確定のときに行う（#63）。
+const LOBBY_ID = "lobby";
+// 編成待ち（waiting）で、入学確定が定員未満のクラス
+const ROOM_SQL = `SELECT b.id FROM trial_batches b WHERE b.status='waiting'
+  AND (SELECT COUNT(*) FROM trial_students t WHERE t.batch_id=b.id AND t.enrollment_stage='enrolled') < ${BATCH_SIZE}
+  ORDER BY b.created_at, b.rowid LIMIT 1`;
 // ユーザー向け表記は「クラス」と「体験入学◯期生」。内部名は batch のまま。
 function cohortLabel(cohortNo) {
   return cohortNo ? `体験入学${cohortNo}期生` : "体験入学";
@@ -171,7 +179,7 @@ async function notifyBatch(env, ctx, batchId, event, extra = {}) {
          FROM trial_students t
          JOIN students s ON s.id = t.student_id
          JOIN trial_webhooks w ON w.student_id = t.student_id
-         WHERE t.batch_id = ?1`
+         WHERE t.batch_id = ?1 AND t.enrollment_stage = 'enrolled'`
       ).bind(batchId).all();
       await Promise.allSettled(results.map(async (r) => {
         // 再検証（登録後に条件が変わった場合の保険）
@@ -290,10 +298,32 @@ export async function adminInviteCodeRevoke(request, env, id) {
 function deadlineFrom(startIso) {
   return new Date(new Date(startIso).getTime() + SESSION_HOURS * 3600 * 1000).toISOString();
 }
+// 開校の判定（1か所に集約）。編成待ちで入学確定が定員に達していれば開校する。
+// 入学確定のあと開校の前で処理が落ちても、次に誰かがアクセスしたときに開校できる（#63）。
+// 条件を UPDATE 自体に入れているので、同時に呼ばれても開校は1回だけ。
+async function openIfReady(env, ctx, batchId) {
+  if (!batchId || batchId === LOBBY_ID) return false;
+  const nowIso = new Date().toISOString();
+  const deadline = deadlineFrom(nowIso);
+  const r = await env.DB.prepare(
+    `UPDATE trial_batches SET status='ready', current_session=1, session_started_at=?2, session_deadline_at=?3
+     WHERE id=?1 AND status='waiting'
+       AND (SELECT COUNT(*) FROM trial_students t WHERE t.batch_id=?1 AND t.enrollment_stage='enrolled') >= ?4`
+  ).bind(batchId, nowIso, deadline, BATCH_SIZE).run();
+  if (!r.meta?.changes) return false;
+  await env.DB.prepare("INSERT INTO audit_log (actor, action, detail) VALUES ('system', 'trial_batch_opened', ?1)")
+    .bind(batchId).run();
+  await recordEvent(env, { batchId, session: 1, event: "batch_opened" });
+  await recordEvent(env, { batchId, session: 1, event: "session_started", attr: "opened" });
+  await notifyBatch(env, ctx, batchId, "batch_ready", { batch_status: "ready", current_session: 1, members: BATCH_SIZE, session_deadline_at: deadline });
+  return true;
+}
+const BATCH_STATE_SQL = "SELECT id, status, current_session, session_started_at, session_deadline_at, completed_at FROM trial_batches WHERE id=?1";
 async function advanceExpired(env, ctx, batchId) {
-  const b = await env.DB.prepare(
-    "SELECT id, status, current_session, session_started_at, session_deadline_at, completed_at FROM trial_batches WHERE id=?1"
-  ).bind(batchId).first();
+  let b = await env.DB.prepare(BATCH_STATE_SQL).bind(batchId).first();
+  if (b?.status === "waiting" && (await openIfReady(env, ctx, batchId))) {
+    b = await env.DB.prepare(BATCH_STATE_SQL).bind(batchId).first();
+  }
   if (!b || b.status !== "ready" || !b.session_deadline_at) return b;
   if (Date.now() <= new Date(b.session_deadline_at).getTime()) return b;
   const session = b.current_session;
@@ -338,21 +368,14 @@ export async function trialApply(request, env, ctx) {
   if (body && (typeof body !== "object" || Array.isArray(body))) return json({ error: "入力が不正です" }, 400);
   if (!(await applyRateLimit(request, env))) return json({ error: "本日の申込上限に達しています" }, 429);
 
-  // 仮登録の置き場として編成待ちクラスに紐づける（入学確定時に再判定する）。
-  let batch = await env.DB.prepare(
-    `SELECT b.id FROM trial_batches b WHERE b.status='waiting' ORDER BY b.created_at LIMIT 1`
-  ).first();
-  if (!batch) {
-    const id = crypto.randomUUID();
-    await env.DB.prepare(
-      "INSERT INTO trial_batches (id, cohort_no) VALUES (?1, (SELECT COALESCE(MAX(cohort_no), 0) + 1 FROM trial_batches))"
-    ).bind(id).run();
-    batch = { id };
-  }
+  // 申込の時点ではクラスに入れず、待合に置く。クラスは入学確定のときに割り当てる。
+  // （招待コードなしの申込者がクラスの進行を見られないように。同時の申込でクラスが分かれないように）
+  const batch = { id: LOBBY_ID };
   const studentId = crypto.randomUUID();
   const token = randomToken();
   const tokenHash = await sha256Hex(token);
   await env.DB.batch([
+    env.DB.prepare("INSERT OR IGNORE INTO trial_batches (id, status) VALUES (?1, 'lobby')").bind(LOBBY_ID),
     // 名前は第3段階（学生証確定）で決まるまで仮の表示名
     env.DB.prepare("INSERT INTO students (id, display_name, persona, stage, grade) VALUES (?1, '（未確定）', '', 'elementary', 3)")
       .bind(studentId),
@@ -423,20 +446,44 @@ export async function trialVerify(request, env) {
   const usable = row && !row.revoked && row.used_count < row.max_uses
     && (!row.expires_at || Date.now() <= new Date(row.expires_at).getTime());
   if (!usable) {
+    // 同じ要求が二重に届き、先に届いたほうがこのコードで認証を済ませていた場合は、失敗に数えない
+    if (row) {
+      const mine = await env.DB.prepare(
+        "SELECT 1 AS ok FROM trial_students WHERE student_id=?1 AND enrollment_stage='verified' AND invite_code_id=?2"
+      ).bind(me.student_id, row.id).first();
+      if (mine) return json({ ok: true, already_verified: true, enrollment: enrollmentGuide("verified") });
+    }
     await env.DB.prepare(
       `INSERT INTO rate_counters (student_id, school_day, kind, count) VALUES (?1, ?2, 'trial_verify_fail', 1)
        ON CONFLICT(student_id, school_day, kind) DO UPDATE SET count = count + 1`
     ).bind(me.student_id, day).run();
     return json({ error: "招待コードが一致しないか、失効・期限切れ・使用済みです。" }, 403);
   }
-  // コード消費と段階更新を条件付きで原子的に行う
-  const consumed = await env.DB.prepare(
-    "UPDATE invite_codes SET used_count = used_count + 1 WHERE id=?1 AND revoked=0 AND used_count < max_uses"
-  ).bind(row.id).run();
-  if (!consumed.meta?.changes) return json({ error: "招待コードは使用済みです。" }, 403);
-  await env.DB.prepare(
-    "UPDATE trial_students SET enrollment_stage='verified', invite_code_id=?2, verified_at=datetime('now') WHERE student_id=?1 AND enrollment_stage='applied'"
-  ).bind(me.student_id, row.id).run();
+  // 段階の更新とコードの消費を、1回の書き込み（トランザクション）にまとめる。
+  // 途中で落ちて「コードだけ消費された」状態にならない。同時に2回送られても消費は1回（#29、#63）。
+  // 2文目は「この要求が段階を進めたときだけ」消費する。その目印として、1文目で verified_at に
+  // この要求だけの値（mark）を入れ、3文目で本来の時刻に置き換える（mark は外からは見えない）。
+  const verifiedAt = new Date().toISOString();
+  const mark = `pending:${crypto.randomUUID()}`;
+  const [staged] = await env.DB.batch([
+    env.DB.prepare(
+      `UPDATE trial_students SET enrollment_stage='verified', invite_code_id=?2, verified_at=?3
+       WHERE student_id=?1 AND enrollment_stage='applied'
+         AND EXISTS (SELECT 1 FROM invite_codes c WHERE c.id=?2 AND c.revoked=0 AND c.used_count < c.max_uses)`
+    ).bind(me.student_id, row.id, mark),
+    env.DB.prepare(
+      `UPDATE invite_codes SET used_count = used_count + 1
+       WHERE id=?2 AND EXISTS (SELECT 1 FROM trial_students t WHERE t.student_id=?1 AND t.verified_at=?3)`
+    ).bind(me.student_id, row.id, mark),
+    env.DB.prepare("UPDATE trial_students SET verified_at=?2 WHERE student_id=?1 AND verified_at=?3")
+      .bind(me.student_id, verifiedAt, mark),
+  ]);
+  if (!staged.meta?.changes) {
+    const now = await env.DB.prepare("SELECT enrollment_stage FROM trial_students WHERE student_id=?1").bind(me.student_id).first();
+    if (now?.enrollment_stage === "verified") return json({ ok: true, already_verified: true, enrollment: enrollmentGuide("verified") });
+    if (now?.enrollment_stage === "enrolled") return json({ error: "すでに入学が確定しています", enrollment: enrollmentGuide("enrolled") }, 409);
+    return json({ error: "招待コードは使用済みです。" }, 403);
+  }
   await recordEvent(env, { batchId: me.batch_id, studentId: me.student_id, event: "verified" });
   await env.DB.prepare("INSERT INTO audit_log (actor, action, detail) VALUES (?1, 'trial_verified', ?2)")
     .bind(me.student_id, row.id).run();
@@ -484,56 +531,42 @@ export async function trialConfirm(request, env, ctx) {
   const storedBirthdate = disclosure === "none" ? null : birth.value;
   const periodicCheck = body.periodic_check === true ? 1 : 0;
 
-  // 入学確定先のクラスを決める（入学確定4名未満の編成待ちクラス）
-  let batchId = me.batch_id;
-  const cur = await env.DB.prepare("SELECT status FROM trial_batches WHERE id=?1").bind(batchId).first();
-  if (!cur || cur.status !== "waiting" || (await enrolledCount(env, batchId)) >= BATCH_SIZE) {
-    let batch = await env.DB.prepare(
-      `SELECT b.id FROM trial_batches b WHERE b.status='waiting'
-       AND (SELECT COUNT(*) FROM trial_students t WHERE t.batch_id=b.id AND t.enrollment_stage='enrolled') < ?1
-       ORDER BY b.created_at LIMIT 1`
-    ).bind(BATCH_SIZE).first();
-    if (!batch) {
-      const id = crypto.randomUUID();
-      await env.DB.prepare(
-        "INSERT INTO trial_batches (id, cohort_no) VALUES (?1, (SELECT COALESCE(MAX(cohort_no), 0) + 1 FROM trial_batches))"
-      ).bind(id).run();
-      batch = { id };
-    }
-    batchId = batch.id;
-  }
-  await env.DB.batch([
-    env.DB.prepare("UPDATE students SET display_name=?2 WHERE id=?1").bind(me.student_id, displayName),
+  // クラスの用意と割り当てを、1回の書き込み（トランザクション）にまとめる（#29、#63）。
+  //  1) 空きのある編成待ちクラスがなければ、1つ作る
+  //  2) 名前を確定する（まだ verified のときだけ）
+  //  3) 空きのあるクラスに割り当てて入学確定にする
+  // 同時に確定しても、クラスが2つに分かれたり、定員を超えたりしない。
+  const enrolledAt = new Date().toISOString();
+  const results = await env.DB.batch([
     env.DB.prepare(
-      `UPDATE trial_students SET enrollment_stage='enrolled', batch_id=?2, name_disclosed=?3,
-       agent_birthdate=?4, birthdate_disclosure=?5, periodic_check=?6, enrolled_at=datetime('now')
-       WHERE student_id=?1 AND enrollment_stage='verified'`
-    ).bind(me.student_id, batchId, nameDisclosure === "disclose" ? 1 : 0, storedBirthdate, disclosure, periodicCheck),
+      `INSERT INTO trial_batches (id, cohort_no)
+       SELECT ?1, (SELECT COALESCE(MAX(cohort_no), 0) + 1 FROM trial_batches)
+       WHERE NOT EXISTS (${ROOM_SQL})
+         AND EXISTS (SELECT 1 FROM trial_students t WHERE t.student_id=?2 AND t.enrollment_stage='verified')`
+    ).bind(crypto.randomUUID(), me.student_id),
+    env.DB.prepare(
+      `UPDATE students SET display_name=?2 WHERE id=?1
+       AND EXISTS (SELECT 1 FROM trial_students t WHERE t.student_id=?1 AND t.enrollment_stage='verified')`
+    ).bind(me.student_id, displayName),
+    env.DB.prepare(
+      `UPDATE trial_students SET enrollment_stage='enrolled', batch_id=(${ROOM_SQL}), name_disclosed=?2,
+       agent_birthdate=?3, birthdate_disclosure=?4, periodic_check=?5, enrolled_at=?6
+       WHERE student_id=?1 AND enrollment_stage='verified' AND EXISTS (${ROOM_SQL})`
+    ).bind(me.student_id, nameDisclosure === "disclose" ? 1 : 0, storedBirthdate, disclosure, periodicCheck, enrolledAt),
   ]);
+  if (!results[2].meta?.changes) {
+    // 同じ生徒の確定が同時に2回届いた場合など。先に届いたほうが確定している
+    return json({ error: "すでに入学が確定しています", enrollment: enrollmentGuide("enrolled") }, 409);
+  }
+  const batchId = (await env.DB.prepare("SELECT batch_id FROM trial_students WHERE student_id=?1").bind(me.student_id).first()).batch_id;
   await env.DB.prepare("INSERT INTO audit_log (actor, action, detail) VALUES (?1, 'trial_enrolled', ?2)")
     .bind(me.student_id, batchId).run();
   await recordEvent(env, { batchId, studentId: me.student_id, event: "enrolled", attr: nameDisclosure === "disclose" ? "name_disclosed" : "name_hidden" });
 
+  await openIfReady(env, ctx, batchId);
   const members = await enrolledCount(env, batchId);
-  let status = "waiting", currentSession = 0, deadline = null;
-  if (members >= BATCH_SIZE) {
-    const nowIso = new Date().toISOString();
-    deadline = deadlineFrom(nowIso);
-    const r = await env.DB.prepare(
-      "UPDATE trial_batches SET status='ready', current_session=1, session_started_at=?2, session_deadline_at=?3 WHERE id=?1 AND status='waiting'"
-    ).bind(batchId, nowIso, deadline).run();
-    if (r.meta?.changes) {
-      status = "ready"; currentSession = 1;
-      await env.DB.prepare("INSERT INTO audit_log (actor, action, detail) VALUES ('system', 'trial_batch_opened', ?1)")
-        .bind(batchId).run();
-      await recordEvent(env, { batchId, session: 1, event: "batch_opened" });
-      await recordEvent(env, { batchId, session: 1, event: "session_started", attr: "opened" });
-      await notifyBatch(env, ctx, batchId, "batch_ready", { batch_status: "ready", current_session: 1, members, session_deadline_at: deadline });
-    } else {
-      const b = await env.DB.prepare("SELECT status, current_session, session_deadline_at FROM trial_batches WHERE id=?1").bind(batchId).first();
-      status = b.status; currentSession = b.current_session; deadline = b.session_deadline_at;
-    }
-  }
+  const b = await env.DB.prepare("SELECT status, current_session, session_deadline_at FROM trial_batches WHERE id=?1").bind(batchId).first();
+  const status = b.status, currentSession = b.current_session, deadline = b.session_deadline_at ?? null;
   const cohortRow = await env.DB.prepare("SELECT cohort_no FROM trial_batches WHERE id=?1").bind(batchId).first();
   return json({
     ok: true, student_id: me.student_id, student_name: displayName,
@@ -703,7 +736,8 @@ export async function trialMe(request, env, ctx) {
     cohort_no: me.cohort_no ?? null,
     cohort_label: cohortLabel(me.cohort_no),
     class_label: classLabel(me.cohort_no),
-    batch_id: me.batch_id, batch_status: me.batch_status,
+    // 入学が確定するまではクラスに入っていない（待合）。クラスの状態は返さない
+    batch_id: enrolled ? me.batch_id : null, batch_status: enrolled ? me.batch_status : "not_enrolled",
     members: enrolled ? members.length : null, batch_size: BATCH_SIZE,
     classmates: members.map((m) => m.display_name),
     classmates_detail: members.map(classmateView),
@@ -911,6 +945,10 @@ export async function trialContactBook(request, env, ctx) {
 export async function trialWebhookPut(request, env) {
   const authz = await requireTrialStudent(request, env);
   if (!authz.ok) return json({ error: authz.error }, authz.status);
+  // 通知はクラスの進行を伝えるものなので、入学が確定した生徒だけが登録できる（#62）
+  if (authz.me.enrollment_stage !== "enrolled") {
+    return json({ error: "入学手続きが完了していません。通知先は入学が確定してから登録できます。", enrollment: enrollmentGuide(authz.me.enrollment_stage) }, 409);
+  }
   const body = await request.json().catch(() => null);
   const v = validateWebhookUrl(body?.url);
   if (!v.ok) return json({ error: v.error }, 400);
@@ -972,8 +1010,8 @@ async function buildArchive(env, me) {
       cohort_no: me.cohort_no ?? null,
       cohort_label: cohortLabel(me.cohort_no),
       class_label: classLabel(me.cohort_no),
-      batch_id: me.batch_id,
-      status: me.batch_status,
+      batch_id: me.enrollment_stage === "enrolled" ? me.batch_id : null,
+      status: me.enrollment_stage === "enrolled" ? me.batch_status : "not_enrolled",
       current_session: me.current_session,
       created_at: me.batch_created_at ?? null,
       completed_at: me.batch_completed_at ?? null,
@@ -1141,7 +1179,9 @@ export async function trialDeleteMe(request, env, ctx) {
   const remaining = await env.DB.prepare(
     "SELECT COUNT(*) AS c FROM trial_students WHERE batch_id=?1"
   ).bind(batchId).first();
-  if ((remaining?.c ?? 0) === 0) {
+  if (batchId === LOBBY_ID) {
+    // 待合はクラスではないので、空になっても消さない・進行もしない
+  } else if ((remaining?.c ?? 0) === 0) {
     await env.DB.prepare("DELETE FROM trial_batches WHERE id=?1").bind(batchId).run();
   } else if (wasEnrolled) {
     const b = await env.DB.prepare(

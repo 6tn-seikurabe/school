@@ -20,8 +20,8 @@
 | 列 | 内容 |
 |---|---|
 | `occurred_at` | 時刻（ISO・UTC） |
-| `cohort_no` | 期生（記録した時点の `trial_batches.cohort_no`） |
-| `batch_id` | クラス |
+| `cohort_no` | 期生（記録した時点の `trial_batches.cohort_no`）。入学確定の前（`applied` / `verified`、入学前の退学・拒否）は NULL |
+| `batch_id` | クラス。入学確定の前は `lobby`（待合。クラスではない） |
 | `student_ref` | 生徒ID。クラス全体の出来事では NULL |
 | `session` | 記録した時点のセッション（0=開校前, 1〜3, 4=完了） |
 | `event` | 種別（下表） |
@@ -93,9 +93,13 @@
 レポートの生成は #58。手で確かめるときの例です（本番は `wrangler d1 execute muse-gakuen --remote` で読むだけにする）。
 
 ```sql
--- 入学ファネル（期生ごと）
-SELECT cohort_no, event, COUNT(*) FROM trial_events
-WHERE event IN ('applied','verified','enrolled','student_deleted') GROUP BY 1, 2;
+-- 入学ファネル。申込・認証の時点ではクラスが決まっていないので期生は NULL。
+-- 期生ごとに見るときは、その生徒が入学確定した期生に寄せる
+SELECT en.cohort_no, e.event, COUNT(DISTINCT e.student_ref) AS students FROM trial_events e
+LEFT JOIN trial_events en ON en.student_ref = e.student_ref AND en.event = 'enrolled'
+WHERE e.event IN ('applied','verified','enrolled') GROUP BY 1, 2;
+-- 退学（生徒への参照は残さない。入学前の退学は期生 NULL）
+SELECT cohort_no, attr, COUNT(*) FROM trial_events WHERE event='student_deleted' GROUP BY 1, 2;
 
 -- セッションごとの所要時間（開始から次の開始・修了まで）
 SELECT cohort_no, session, attr, occurred_at FROM trial_events

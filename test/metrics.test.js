@@ -106,7 +106,11 @@ test("1期生の一巡で、振り返りの指標がイベントから計算で�
   // 期生・版・時刻の書式
   const all = await rows(env, "SELECT * FROM trial_events");
   assert.ok(all.length > 0);
-  assert.ok(all.every((e) => e.cohort_no === 1), "すべて1期生として記録される");
+  // 申込・招待コード認証の時点ではまだクラスに入っていない（待合）ので、期生は付かない。
+  // 入学確定からあとは、すべて1期生として記録される
+  const preEnroll = (e) => e.event === "applied" || e.event === "verified" || (e.event === "student_deleted" && e.attr !== "enrolled");
+  assert.ok(all.filter((e) => !preEnroll(e)).every((e) => e.cohort_no === 1), "入学確定からあとは1期生として記録される");
+  assert.ok(all.filter(preEnroll).every((e) => e.cohort_no === null && e.batch_id === "lobby"), "入学前は期生なし");
   assert.ok(all.every((e) => e.app_version === VERSION), "版が記録される");
   assert.ok(all.every((e) => /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(e.occurred_at)), "時刻は ISO（UTC）");
 
@@ -148,10 +152,10 @@ test("1期生の一巡で、振り返りの指標がイベントから計算で�
   assert.deepEqual(reads.map((r) => [r.resource, r.session]), [["contact_book", 4], ["me", 1], ["me", 2], ["me", 3]]);
   assert.equal(await count("event='exported' AND attr='md'"), 1);
 
-  // 退学：その生徒の記録は消え、期生単位の削除の事実だけが残る
+  // 退学：その生徒の記録は消え、削除の事実だけが残る（入学前の退学なので、期生は付かない）
   assert.equal(await count("student_ref=?1", dropout.id), 0);
   const del = await rows(env, "SELECT cohort_no, student_ref, attr FROM trial_events WHERE event='student_deleted'");
-  assert.deepEqual(del.map((r) => ({ ...r })), [{ cohort_no: 1, student_ref: null, attr: "applied" }]);
+  assert.deepEqual(del.map((r) => ({ ...r })), [{ cohort_no: null, student_ref: null, attr: "applied" }]);
 
   // 本文・名前・URL は記録しない
   const dump = JSON.stringify(all) + JSON.stringify(await rows(env, "SELECT * FROM trial_reads"));
