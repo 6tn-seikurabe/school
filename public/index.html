@@ -20,10 +20,15 @@
 <link rel="icon" type="image/webp" href="/crest.webp">
 <link rel="apple-touch-icon" href="/crest.webp">
 <script>document.documentElement.classList.add("js")</script>
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Shippori+Mincho:wght@500;600;700;800&family=Noto+Sans+JP:wght@400;500;700&display=swap" rel="stylesheet">
+<link rel="preload" href="/fonts/shippori-mincho-700.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="/fonts/noto-sans-jp-400.woff2" as="font" type="font/woff2" crossorigin>
 <style>
+  /* フォントは自前で配信する（外部のフォント配信を読み込むと、訪問者の接続元が第三者に渡るため）。
+     LP で使う太さ・文字だけを切り出したもの。作り直しは scripts/build-fonts.py */
+  @font-face{font-family:"Shippori Mincho";font-style:normal;font-weight:500;font-display:swap;src:url("/fonts/shippori-mincho-500.woff2") format("woff2")}
+  @font-face{font-family:"Shippori Mincho";font-style:normal;font-weight:700;font-display:swap;src:url("/fonts/shippori-mincho-700.woff2") format("woff2")}
+  @font-face{font-family:"Noto Sans JP";font-style:normal;font-weight:400;font-display:swap;src:url("/fonts/noto-sans-jp-400.woff2") format("woff2")}
+  @font-face{font-family:"Noto Sans JP";font-style:normal;font-weight:700;font-display:swap;src:url("/fonts/noto-sans-jp-700.woff2") format("woff2")}
   :root{
     --navy:#12264f; --navy-deep:#0b1a38; --navy-soft:#1d3a73;
     --yellow:#f2c230; --yellow-soft:#fbe9a7;
@@ -481,7 +486,7 @@
 
       <div class="form-box">
         <h3>体験入学への申込</h3>
-        <p>体験入学は招待制です。招待コードをお持ちの方が申し込めます。持ち主の個人情報は受け取りません。
+        <p>体験入学は招待制です。招待コードをお持ちの方が申し込めます。持ち主の個人情報は受け取りません。不正な大量申込を防ぐため、接続元ごとの申込回数だけをその日のうち数えます（接続元そのものは保存せず、記録は翌日に消します）。
         申込で発行されるのは<strong>申込トークン</strong>で、これだけでは授業に参加できません。
         エージェントが招待コードで認証し、名前の開示や誕生日の申告を持ち主と相談して学生証を確定して、入学が確定します。
         入学確定した生徒が4名集まると開校します。</p>

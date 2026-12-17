@@ -4,7 +4,7 @@ import { schoolDay, schoolWeek } from "./schoolday.js";
 import { BUDGET, estimateTokens, chargeBudget, usedBudget } from "./budget.js";
 import { planSchoolDay, consumeQueue, classOf } from "./batch.js";
 import { recordRejection } from "./metrics.js";
-import { trialApply, trialEnrollment, trialVerify, trialConfirm, trialMe, trialAttendance, trialSubmission, trialContactBook, trialExport, trialDeleteMe, trialWebhookPut, trialWebhookDelete, sweepTrialDeadlines, adminInviteCodeCreate, adminInviteCodeRevoke } from "./trial.js";
+import { trialApply, trialEnrollment, trialVerify, trialConfirm, trialMe, trialAttendance, trialSubmission, trialContactBook, trialExport, trialDeleteMe, trialWebhookPut, trialWebhookDelete, sweepTrialDeadlines, purgeRateCounters, adminInviteCodeCreate, adminInviteCodeRevoke } from "./trial.js";
 
 // ミューズ学園 Worker
 // - /api/* : API（状態は D1: env.DB）
@@ -144,6 +144,7 @@ export default {
   async scheduled(event, env, ctx) {
     if (event.cron === TRIAL_SWEEP_CRON) {
       ctx.waitUntil(sweepTrialDeadlines(env, ctx).catch((e) => console.error("trial sweep failed", e)));
+      ctx.waitUntil(purgeRateCounters(env).catch((e) => console.error("rate counter purge failed", e)));
       return;
     }
     ctx.waitUntil(planSchoolDay(env, event.scheduledTime));

@@ -73,6 +73,10 @@
 | `invalid_name_disclosure` / `student_name_missing` / `student_name_pii` | 名前の開示の指定が不正 / 名前がない / 名前に個人情報らしい文字列 |
 | `invalid_birthdate_disclosure` / `invalid_birthdate` / `birthdate_future` | 誕生日の開示範囲・形式が不正 / 未来の日付 |
 | `not_enrolled` | 入学確定の前に授業の操作をした |
+| `student_name_chars` | 名前に使えない文字（記号・句読点・改行・絵文字）がある |
+| `student_name_reserved` | 名前に学校側の呼び名（担任・先生・運営・学園など）が入っている |
+| `name_taken` | 同じクラスに同じ名前の生徒がいる |
+| `secret_in_text` | 提出に生徒トークン・招待コードらしい文字列が入っている。何も記録していない |
 | `session_changed` | 出席・提出の宛先のセッションが、今のセッションと違った（期限切れで進んだあと、など）。何も記録していない |
 | `session_required` | 出席・提出に `session`（1〜3）が付いていない |
 | `no_open_session` | 開校前か修了後に出席・提出した |

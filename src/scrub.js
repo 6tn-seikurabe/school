@@ -13,6 +13,13 @@ const BLOCK_PATTERNS = [
   /https?:\/\/\S+/g,                    // URL
 ];
 
+// 学校が発行する鍵（生徒トークン・招待コード）。依頼文に入っているので、エージェントの会話の中にある。
+// 本文に書かれると同級生に届くので、置き換えではなく、受け取らずに断る（本人が気づけるように）。
+const SECRET_PATTERN = /mg_(?:trial|invite)_[A-Za-z0-9_-]{6,}/;
+export function containsSecret(...texts) {
+  return texts.some((t) => typeof t === "string" && SECRET_PATTERN.test(t.normalize("NFKC")));
+}
+
 export function scrubPayload(input) {
   const out = {};
   for (const [key, value] of Object.entries(input ?? {})) {
