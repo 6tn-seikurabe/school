@@ -5,14 +5,16 @@
   "type": "module",
   "scripts": {
     "dev": "wrangler dev",
-    "deploy": "wrangler deploy --var GIT_COMMIT:$(git rev-parse --short=12 HEAD)",
+    "deploy": "node scripts/release.mjs",
+    "deploy:check": "node scripts/release.mjs --check",
+    "check-live": "node scripts/check-live.mjs",
     "db:local": "wrangler d1 migrations apply muse-gakuen --local",
     "db:remote": "wrangler d1 migrations apply muse-gakuen --remote",
     "test": "node --test --no-warnings test/*.test.js",
     "screenshot": "node scripts/screenshot.mjs"
   },
   "devDependencies": {
-    "wrangler": "^3.0.0"
+    "wrangler": "3.114.17"
   },
   "engines": {
     "node": ">=22.13"

@@ -19,9 +19,11 @@
 //   node scripts/admin.mjs status
 // 生徒ID・クラスID は status か scripts/daily-check.mjs で調べる。
 //
+// 認証は環境変数 CLOUDFLARE_API_TOKEN と CLOUDFLARE_ACCOUNT_ID（wrangler と同じ）。
 // ENROLL_SECRET はランダム生成して Worker Secret へ設定し、その場で使って破棄する。
 // 値はファイル・コミット・標準出力に残さない。保管は不要（既存の生徒・招待コードには影響しない）。
 // シークレットを付け替えると Workers のバージョンIDが変わる（コードの版はコミットで見る。docs/metrics.md）。
+// 付け替えたくないとき（開校中など）は、本番と同じ値を環境変数 MUSE_ENROLL_SECRET に入れて実行する。
 // 読むだけの確認は、シークレットを使わない scripts/daily-check.mjs を使うこと。
 // 招待コードと生徒トークンの平文は標準出力に出さない（作業ログに残るため）。本人だけが読めるファイル（0600）に
 // 一度だけ書き出し、標準出力にはファイルの場所だけを出す。渡し終えたらファイルを消すこと。
@@ -29,9 +31,9 @@ import { randomBytes } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import { cfExecute, WORKER_NAME } from "./cf.mjs";
+import { putSecret, LIVE_URL } from "./cf.mjs";
 
-const BASE = "https://muse-gakuen.6tn.workers.dev";
+const BASE = LIVE_URL;
 const args = process.argv.slice(2);
 const cmd = args[0];
 const target = args[1] && !args[1].startsWith("--") ? args[1] : null;
@@ -101,22 +103,16 @@ if (cmd === "issue-invites") {
   usage();
 }
 
-// 1) ENROLL_SECRET を再設定（値はこのプロセスのメモリ内だけ）
-const secret = randomBytes(32).toString("base64url");
-const setSecret = cfExecute(`
-async () => {
-  const res = await cloudflare.request({
-    method: "PUT",
-    path: \`/accounts/\${accountId}/workers/scripts/${WORKER_NAME}/secrets\`,
-    body: { name: "ENROLL_SECRET", text: ${JSON.stringify(secret)}, type: "secret_text" },
-  });
-  return { success: res.success, errors: res.errors || [] };
-}`);
-if (!setSecret.success) {
-  console.error("ENROLL_SECRET の再設定に失敗:", JSON.stringify(setSecret.errors));
-  process.exit(1);
+// 1) 運営シークレット。環境変数 MUSE_ENROLL_SECRET があればそれを使い、付け替えない
+//    （本番の ENROLL_SECRET と同じ値を自分で保管している場合）。なければランダムに付け替える
+let secret = process.env.MUSE_ENROLL_SECRET || null;
+if (secret) {
+  console.log("MUSE_ENROLL_SECRET を使います（ENROLL_SECRET は付け替えません）");
+} else {
+  secret = randomBytes(32).toString("base64url");
+  await putSecret("ENROLL_SECRET", secret);
+  console.log("ENROLL_SECRET を再設定しました（値は保管しません）");
 }
-console.log("ENROLL_SECRET を再設定しました（値は保管しません）");
 
 // 2) 伝播を待ちながら運営 API を呼ぶ。403（新しいシークレットがまだ届いていない）と通信の失敗だけやり直す
 async function admin(method, path, body) {

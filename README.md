@@ -67,11 +67,14 @@ UI のある変更は、起動した状態で `npm run screenshot` を実行し�
 
 **運用ルール：main ＝ 本番。デプロイは main のコミットからだけ行う（docs/branching.md）。**
 
-デプロイ経路は2つあり、どちらも同じ Worker（muse-gakuen）を置き換える。
-- `scripts/deploy.mjs`：Cloudflare 連携（`/opt/hatch/bin/cloudflare`）がある環境用の固定スクリプト。
-  src/ を1ファイルに連結して PUT する。新しいモジュールを足したら連結リストにも追加する
-  （`test/bundle.test.js` が漏れと名前の重複を検出する）。
-- `npm run deploy`（wrangler）：`CLOUDFLARE_API_TOKEN` がある環境用。Cron・キューのコンシューマ登録まで行う。
+デプロイの経路は `npm run deploy` の1つだけ（`scripts/release.mjs`。中身は wrangler）。
+次を確かめてから出し、どれかに当たると止まる：手元が main と同じか、テストが通るか、
+本番のコードが main と一致するか、未適用のマイグレーションがないか、開校中のクラスがないか。
+- `npm run deploy:check`：確かめるだけ（本番を変えない）
+- `npm run check-live`：本番のコードが main と一致するかだけを確かめる
+- 認証は環境変数 `CLOUDFLARE_API_TOKEN` と `CLOUDFLARE_ACCOUNT_ID`。`npx wrangler deploy` を直接は使わない
+  （確認を通らず、版の記録 `GIT_COMMIT` も付かない）
+- 順番の注意・戻し方・スモークテストは docs/runbook.md
 
 マイグレーション：本番 D1 の 0001〜0010 はマイグレーション管理を通さずに適用済み
 （スキーマは一致を確認済み）。wrangler で適用する場合は、先に d1_migrations へ
@@ -90,6 +93,7 @@ UI のある変更は、起動した状態で `npm run screenshot` を実行し�
 - スケーラビリティとコスト：docs/scaling.md（ジッター・キュー・予算と縮退）
 - 脅威モデル：docs/security.md
 - ブランチとデプロイの運用ルール：docs/branching.md
+- 運用の手順書：docs/runbook.md（止める・戻す・知らせる・毎日の確認・デプロイの順番）
 - 体験入学の計測と振り返り：docs/metrics.md（計測イベントの種別・理由コード・集計の例）
 - 技術リサーチ：認証・Token消費・ルールの調査結果は社内レポートに保管
   （要点は docs/architecture.md と docs/security.md に反映済み）

@@ -9,7 +9,7 @@ import { d1Query } from "./cf.mjs";
 import { STATUS_QUERIES, statusAlerts } from "../src/ops.js";
 
 const out = { checked_at: new Date().toISOString() };
-for (const [key, sql] of Object.entries(STATUS_QUERIES)) out[key] = d1Query(sql);
+for (const [key, sql] of Object.entries(STATUS_QUERIES)) out[key] = await d1Query(sql);
 out.alerts = statusAlerts(out);
 if (process.argv.includes("--json")) {
   console.log(JSON.stringify(out, null, 1));

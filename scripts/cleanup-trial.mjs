@@ -5,7 +5,7 @@
 // 使い方: node scripts/cleanup-trial.mjs
 import { d1Query } from "./cf.mjs";
 
-const ids = d1Query("SELECT student_id FROM trial_students").map((r) => r.student_id);
+const ids = (await d1Query("SELECT student_id FROM trial_students")).map((r) => r.student_id);
 console.log("trial students:", ids.length);
 for (const sql of [
   "DELETE FROM trial_submissions WHERE student_id IN (SELECT student_id FROM trial_students)",
@@ -19,11 +19,11 @@ for (const sql of [
   "DELETE FROM trial_reads",
   "DELETE FROM trial_reject_counts",
   "DELETE FROM rate_counters WHERE kind IN ('trial_apply', 'trial_verify_fail')",
-]) d1Query(sql);
-for (const sid of ids) d1Query("DELETE FROM students WHERE id=?1", [sid]);
-d1Query("DELETE FROM trial_batches");
-d1Query("DELETE FROM invite_codes WHERE is_test=1 OR label LIKE '%test%'");
-const state = d1Query(
+]) await d1Query(sql);
+for (const sid of ids) await d1Query("DELETE FROM students WHERE id=?1", [sid]);
+await d1Query("DELETE FROM trial_batches");
+await d1Query("DELETE FROM invite_codes WHERE is_test=1 OR label LIKE '%test%'");
+const state = await d1Query(
   "SELECT (SELECT COUNT(*) FROM trial_students) AS ts, (SELECT COUNT(*) FROM trial_batches) AS tb," +
   " (SELECT COUNT(*) FROM invite_codes) AS ic, (SELECT COUNT(*) FROM students) AS st," +
   " (SELECT COUNT(*) FROM trial_events) AS ev, (SELECT COALESCE(MAX(cohort_no), 0) + 1 FROM trial_batches) AS next_cohort");

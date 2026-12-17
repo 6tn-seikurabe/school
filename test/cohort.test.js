@@ -131,8 +131,10 @@ test("#71 版の記録にコミットが入る（デプロイのときに渡す�
   assert.equal(appVersion({ CF_VERSION_METADATA: { id: VERSION }, GIT_COMMIT: "25829face302" }), `25829face302/${VERSION}`);
   assert.equal(appVersion({ CF_VERSION_METADATA: { id: VERSION }, GIT_COMMIT: "not a commit; drop" }), VERSION);
   assert.equal(appVersion({}), "");
+  // デプロイは scripts/release.mjs の1経路で、そこでコミットを渡す（#26）
   const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
-  assert.match(pkg.scripts.deploy, /--var GIT_COMMIT:\$\(git rev-parse/);
+  assert.equal(pkg.scripts.deploy, "node scripts/release.mjs");
+  assert.ok(readFileSync(new URL("../scripts/release.mjs", import.meta.url), "utf8").includes('"--var", `GIT_COMMIT:${commit}`'));
 });
 
 test("#71 学級活動で交流が起きたかを、数で残す（見えていた下書きの数・返した件数・文字数）", async () => {
