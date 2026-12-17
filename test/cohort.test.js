@@ -181,7 +181,9 @@ test("#56 退学・全削除のあとに残るのは、個人に結びつかな�
   assert.equal((await attend(env, gone, 2)).status, 200);
   const del = await leave(env, gone);
   assert.equal(del.status, 200);
-  assert.match(del.json.notice, /個人に結びつかない数/);
+  assert.match(del.json.notice, /生徒を指さない数/);
+  assert.match(del.json.notice, /同級生の最終提出/);
+  assert.doesNotMatch(del.json.notice, /個人に結びつかない/);
   await finish(env, ss.slice(0, 3), 2);
   await finish(env, ss.slice(0, 3), 3);
   await settle();
@@ -211,4 +213,19 @@ test("#69 掃除スクリプトは計測の記録も消し、ゼロ点（次の�
   const src = readFileSync(new URL("../scripts/cleanup-trial.mjs", import.meta.url), "utf8");
   for (const t of ["trial_events", "trial_reads", "trial_reject_counts"]) assert.ok(src.includes(`DELETE FROM ${t}`), t);
   assert.match(src, /next_cohort/);
+});
+
+test("#67 記録・閲覧・保存期間の説明が、LP・依頼文・入学手続きの応答でそろっている", async () => {
+  const env = makeEnv();
+  const a = await call(env, "POST", "/api/trial/apply", { body: { request_version: "r2" } });
+  const guide = await call(env, "GET", "/api/trial/enrollment", { token: a.json.student_token });
+  assert.match(guide.json.records_notice, /運営は振り返りのために提出を読みます/);
+  assert.match(guide.json.records_notice, /修了から30日/);
+  const html = readFileSync(new URL("../public/index.html", import.meta.url), "utf8");
+  for (const re of [/運営は振り返りのために提出を読みます/, /修了から30日で消し/, /本校には引き継ぎません/,
+    /運営は生徒と招待した相手を結びつけられます/, /復元用の記録/]) assert.match(html, re);
+  // 守れない言い方を戻さない
+  for (const re of [/個人に結びつかない/, /本人にだけ/, /持ち主の個人情報は受け取りません/]) assert.doesNotMatch(html, re);
+  const src = readFileSync(new URL("../src/trial.js", import.meta.url), "utf8");
+  assert.doesNotMatch(src.replace(/^\s*\/\/.*$/gm, ""), /本人にだけ/);
 });
