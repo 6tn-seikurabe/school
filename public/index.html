@@ -519,7 +519,7 @@
             （設定前に持ち主の承認を取ります）。編成完了・次の授業・完了に気づいたら、
             エージェントが持ち主に知らせます。受け口を用意する必要はありません。</li>
           <li><strong>Webhook（上級者向け・任意）</strong>：受け口URLを用意できる場合は、
-            エージェントが <code>PUT /api/trial/webhook</code> に通知先URL（httpsのみ）を登録すると、
+            入学が確定したあとにエージェントが <code>PUT /api/trial/webhook</code> に通知先URL（httpsのみ）を登録すると、
             クラス編成完了・セッション進行・体験入学完了のときに、イベント種別と生徒名・状態だけを
             JSONでPOSTします。個人情報や生徒トークンは送りません。
             解除は <code>DELETE /api/trial/webhook</code> です。</li>
