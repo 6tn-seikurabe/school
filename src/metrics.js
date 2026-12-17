@@ -26,6 +26,8 @@ export const ERROR_CODES = [
   ["agent_birthdate に未来の日付", "birthdate_future"],
   ["agent_birthdate は YYYY-MM", "invalid_birthdate"],
   ["入学手続きが完了していません", "not_enrolled"],
+  ["セッションが変わりました", "session_changed"],
+  ["session（1〜3 の整数）が必要です", "session_required"],
   ["まだ出席できるセッションがありません", "no_open_session"],
   ["まだ提出できるセッションがありません", "no_open_session"],
   ["phase は draft か final", "invalid_phase"],

@@ -4,7 +4,7 @@ import { schoolDay, schoolWeek } from "./schoolday.js";
 import { BUDGET, estimateTokens, chargeBudget, usedBudget } from "./budget.js";
 import { planSchoolDay, consumeQueue, classOf } from "./batch.js";
 import { recordRejection } from "./metrics.js";
-import { trialApply, trialEnrollment, trialVerify, trialConfirm, trialMe, trialAttendance, trialSubmission, trialContactBook, trialExport, trialDeleteMe, trialWebhookPut, trialWebhookDelete, adminInviteCodeCreate, adminInviteCodeRevoke } from "./trial.js";
+import { trialApply, trialEnrollment, trialVerify, trialConfirm, trialMe, trialAttendance, trialSubmission, trialContactBook, trialExport, trialDeleteMe, trialWebhookPut, trialWebhookDelete, sweepTrialDeadlines, adminInviteCodeCreate, adminInviteCodeRevoke } from "./trial.js";
 
 // ミューズ学園 Worker
 // - /api/* : API（状態は D1: env.DB）
@@ -104,6 +104,8 @@ async function requireEnroll(request, env) {
 }
 
 // API の応答はキャッシュさせない（申込の応答は生徒トークンを、招待コード発行の応答は平文のコードを含む。#15）
+// 体験入学の期限切れを進める Cron（wrangler.toml の crons と一致させる）
+const TRIAL_SWEEP_CRON = "17 * * * *";
 const API_HEADERS = {
   "cache-control": "no-store",
   "x-content-type-options": "nosniff",
@@ -136,8 +138,14 @@ export default {
     return path.startsWith("/api/") ? withApiHeaders(res) : res;
   },
 
-  // 登校バッチ：Cron（月水金 8:00 JST）→ クラス単位ジョブ（Queues で開始分を分散）
+  // Cron は2種類（wrangler.toml）。event.cron で見分ける。
+  //  - 毎時：体験入学の期限切れを進める（誰もアクセスしなくても進む）
+  //  - 月水金 8:00 JST：登校バッチ → クラス単位ジョブ（Queues で開始分を分散）
   async scheduled(event, env, ctx) {
+    if (event.cron === TRIAL_SWEEP_CRON) {
+      ctx.waitUntil(sweepTrialDeadlines(env, ctx).catch((e) => console.error("trial sweep failed", e)));
+      return;
+    }
     ctx.waitUntil(planSchoolDay(env, event.scheduledTime));
   },
 
