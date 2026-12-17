@@ -73,6 +73,8 @@
 | `invalid_name_disclosure` / `student_name_missing` / `student_name_pii` | 名前の開示の指定が不正 / 名前がない / 名前に個人情報らしい文字列 |
 | `invalid_birthdate_disclosure` / `invalid_birthdate` / `birthdate_future` | 誕生日の開示範囲・形式が不正 / 未来の日付 |
 | `not_enrolled` | 入学確定の前に授業の操作をした |
+| `session_changed` | 出席・提出の宛先のセッションが、今のセッションと違った（期限切れで進んだあと、など）。何も記録していない |
+| `session_required` | 出席・提出に `session`（1〜3）が付いていない |
 | `no_open_session` | 開校前か修了後に出席・提出した |
 | `invalid_phase` | phase が draft / final でない |
 | `fields_missing` | body・process_log・reason のどれかがない |
@@ -104,6 +106,13 @@ SELECT cohort_no, attr, COUNT(*) FROM trial_events WHERE event='student_deleted'
 -- セッションごとの所要時間（開始から次の開始・修了まで）
 SELECT cohort_no, session, attr, occurred_at FROM trial_events
 WHERE event IN ('session_started','batch_completed') ORDER BY cohort_no, id;
+
+-- 期限切れで進んだときの遅れ（本来の期限＝前のセッションの開始＋36時間。毎時の Cron なので1時間以内のはず）
+SELECT s2.cohort_no, s2.session,
+  ROUND((julianday(s2.occurred_at) - julianday(s1.occurred_at)) * 24 - 36, 2) AS late_hours
+FROM trial_events s2 JOIN trial_events s1
+  ON s1.batch_id = s2.batch_id AND s1.event = 'session_started' AND s1.session = s2.session - 1
+WHERE s2.event = 'session_started' AND s2.attr = 'deadline';
 
 -- つまずき：画面 × 理由。定期確認で同じ失敗が繰り返し出るので、行数ではなく生徒の数で数える
 SELECT cohort_no, attr, outcome, COUNT(DISTINCT student_ref) AS students, COUNT(*) AS times FROM trial_events

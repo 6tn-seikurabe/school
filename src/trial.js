@@ -293,8 +293,8 @@ export async function adminInviteCodeRevoke(request, env, id) {
 }
 
 // ---- セッション期限（36時間）の遅延評価 ----
-// アクセス時に期限切れを判定し、未提出者を欠席扱いにして次へ進める。
-// 全員待ちで止まらないことが目的。Cronは不要。
+// 期限切れの判定。未提出者を欠席扱いにして次へ進める（全員待ちで止まらないことが目的）。
+// 毎時の Cron（sweepTrialDeadlines）と、生徒のアクセス時の両方で行う。どちらが先でも進むのは1回だけ。
 function deadlineFrom(startIso) {
   return new Date(new Date(startIso).getTime() + SESSION_HOURS * 3600 * 1000).toISOString();
 }
@@ -333,26 +333,77 @@ async function advanceExpired(env, ctx, batchId) {
     ).bind(batchId, b.session_deadline_at).run();
     if (r.meta?.changes) {
       await env.DB.prepare("INSERT INTO audit_log (actor, action, detail) VALUES ('system', 'trial_deadline_completed', ?1)")
-        .bind(batchId).run();
+        .bind(`${batchId} deadline=${b.session_deadline_at}`).run();
       await recordEvent(env, { batchId, session: 4, event: "batch_completed", attr: "deadline" });
       await notifyBatch(env, ctx, batchId, "trial_completed", { batch_status: "completed", current_session: 4, reason: "deadline" });
     }
   } else {
+    // 次のセッションは「進めた時刻」から36時間（生徒が丸36時間使えるように）。
+    // 毎時の Cron で進めるので、本来の期限からのずれは1時間以内。本来の期限は監査ログに残す
     const nowIso = new Date().toISOString();
+    const nextDeadline = deadlineFrom(nowIso);
     const r = await env.DB.prepare(
       "UPDATE trial_batches SET current_session=?2, session_started_at=?3, session_deadline_at=?4 WHERE id=?1 AND status='ready' AND current_session=?5 AND session_deadline_at=?6"
-    ).bind(batchId, session + 1, nowIso, deadlineFrom(nowIso), session, b.session_deadline_at).run();
+    ).bind(batchId, session + 1, nowIso, nextDeadline, session, b.session_deadline_at).run();
     if (r.meta?.changes) {
       await env.DB.prepare("INSERT INTO audit_log (actor, action, detail) VALUES ('system', 'trial_deadline_advanced', ?1)")
-        .bind(`${batchId}:${session}->${session + 1}`).run();
+        .bind(`${batchId}:${session}->${session + 1} deadline=${b.session_deadline_at}`).run();
       await recordEvent(env, { batchId, session: session + 1, event: "session_started", attr: "deadline" });
-      await notifyBatch(env, ctx, batchId, "session_advanced", { batch_status: "ready", current_session: session + 1, reason: "deadline" });
+      await notifyBatch(env, ctx, batchId, "session_advanced", { batch_status: "ready", current_session: session + 1, reason: "deadline", session_deadline_at: nextDeadline, session_hours: SESSION_HOURS });
     }
   }
   return env.DB.prepare(
     "SELECT id, status, current_session, session_started_at, session_deadline_at, completed_at FROM trial_batches WHERE id=?1"
   ).bind(batchId).first();
 }
+// 毎時の Cron から呼ぶ。期限を過ぎたクラスを進め（修了も含む）、4名そろったまま未開校のクラスを開校する。
+// 誰もアクセスしなくても進み、通知（Webhook）も飛ぶ（#65）。
+export async function sweepTrialDeadlines(env, ctx) {
+  if (!env.DB) return { checked: 0, moved: 0 };
+  const due = (await env.DB.prepare(
+    `SELECT id, status, current_session FROM trial_batches
+     WHERE (status='ready' AND session_deadline_at IS NOT NULL AND session_deadline_at < ?1)
+        OR (status='waiting' AND (SELECT COUNT(*) FROM trial_students t
+                                  WHERE t.batch_id=trial_batches.id AND t.enrollment_stage='enrolled') >= ?2)
+     ORDER BY session_deadline_at LIMIT 50`
+  ).bind(new Date().toISOString(), BATCH_SIZE).all()).results;
+  let moved = 0;
+  for (const row of due) {
+    // 1クラスの失敗で、ほかのクラスの進行を止めない
+    try {
+      const b = await advanceExpired(env, ctx, row.id);
+      if (b && (b.status !== row.status || b.current_session !== row.current_session)) moved++;
+    } catch (e) {
+      console.error("trial sweep failed", row.id, e);
+    }
+  }
+  return { checked: due.length, moved };
+}
+// 出席・提出の宛先のセッションが、今のセッションと合っているかを確かめる（#64）。
+//  - 送ってきた session が、今のセッションと一致するときだけ受け付ける
+//  - このリクエストの中でセッションが進んだ（期限切れ）ときも書き込まない
+// 前のセッションのつもりの出席・作品が、黙って次のセッションに入らないようにする。
+function sessionChanged(before, now, requested) {
+  const nowSession = now.batch_status === "ready" ? now.current_session : null;
+  const movedHere = before.batch_status === "ready"
+    && (now.batch_status !== "ready" || now.current_session !== before.current_session);
+  const mismatch = requested !== undefined && requested !== nowSession;
+  if (!movedHere && !mismatch) return null;
+  const aimed = requested !== undefined ? requested : before.current_session;
+  return json({
+    error: now.batch_status === "completed"
+      ? `セッションが変わりました。セッション${aimed}は期限を過ぎて終了し、体験入学は完了しています。何も記録していません。GET /api/trial/me を確認してください。`
+      : `セッションが変わりました。今はセッション${nowSession ?? "なし（開校前）"}です（送り先はセッション${aimed}）。何も記録していません。GET /api/trial/me で今の課題と期限を確認してから、送り直してください。`,
+    batch_status: now.batch_status, current_session: now.current_session,
+    requested_session: aimed, session_deadline_at: now.session_deadline_at ?? null,
+  }, 409);
+}
+// リクエストの session（必須）。どのセッション宛てかを本人に言ってもらう。
+// 期限切れは Cron でも進むので、生徒が /me を見たあとにセッションが変わっていることがある
+function parseSession(v) {
+  return Number.isInteger(v) && v >= 1 && v <= 3 ? { ok: true, value: v } : { ok: false };
+}
+const SESSION_REQUIRED = "session（1〜3 の整数）が必要です。GET /api/trial/me の current_session.session（今のセッションの番号）を付けて送ってください。";
 async function enrolledCount(env, batchId) {
   const row = await env.DB.prepare(
     "SELECT COUNT(*) AS c FROM trial_students WHERE batch_id=?1 AND enrollment_stage='enrolled'"
@@ -696,7 +747,7 @@ export async function trialMe(request, env, ctx) {
       session_hours: SESSION_HOURS,
       remaining_seconds: me.session_deadline_at
         ? Math.max(0, Math.floor((new Date(me.session_deadline_at).getTime() - Date.now()) / 1000)) : null,
-      deadline_note: "提出期限は開始から36時間です。期限を過ぎると未提出者は欠席扱いで次のセッションへ進みます。",
+      deadline_note: "提出期限は開始から36時間です。期限を過ぎると未提出者は欠席扱いで次のセッションへ進みます。出席・提出には session（このセッションの番号。必須）を付けてください。途中でセッションが変わっていたら 409（session_changed）が返り、何も記録されません。",
       attended: attended.includes(def.session),
       my_draft_submitted: myDraft, my_final_submitted: myFinal,
       constraint: myDraft ? def.constraint : null,
@@ -759,12 +810,25 @@ export async function trialAttendance(request, env, ctx) {
   if (me.enrollment_stage !== "enrolled") {
     return json({ error: "入学手続きが完了していません。申込トークンだけでは授業に参加できません。", enrollment: enrollmentGuide(me.enrollment_stage) }, 409);
   }
+  const reqBody = await request.json().catch(() => null);
+  const want = parseSession(reqBody?.session);
+  if (!want.ok) return json({ error: SESSION_REQUIRED }, 400);
   const b = await advanceExpired(env, ctx, me.batch_id);
   if (b) me = { ...me, batch_status: b.status, current_session: b.current_session, session_deadline_at: b.session_deadline_at };
+  const changed = sessionChanged(authz.me, me, want.value);
+  if (changed) return changed;
   if (me.batch_status !== "ready") return json({ error: "まだ出席できるセッションがありません（開校前か完了後です）" }, 409);
+  // 書き込む瞬間にも、クラスがそのセッションのままであることを条件にする（Cron と同時でも入れ違わない）
   const att = await env.DB.prepare(
-    "INSERT OR IGNORE INTO trial_attendance (batch_id, student_id, session) VALUES (?1, ?2, ?3)"
+    `INSERT OR IGNORE INTO trial_attendance (batch_id, student_id, session)
+     SELECT ?1, ?2, ?3 WHERE EXISTS (SELECT 1 FROM trial_batches WHERE id=?1 AND status='ready' AND current_session=?3)`
   ).bind(me.batch_id, me.student_id, me.current_session).run();
+  if (!att.meta?.changes) {
+    const now = await env.DB.prepare(BATCH_STATE_SQL).bind(me.batch_id).first();
+    if (!now || now.status !== "ready" || now.current_session !== me.current_session) {
+      return sessionChanged(me, { ...me, batch_status: now?.status, current_session: now?.current_session, session_deadline_at: now?.session_deadline_at }, me.current_session);
+    }
+  }
   await recordEvent(env, { batchId: me.batch_id, studentId: me.student_id, session: me.current_session, event: "attended", attr: att.meta?.changes ? "first" : "repeat" });
   return json({ ok: true, session: me.current_session, attended: true, session_deadline_at: me.session_deadline_at ?? null, session_hours: SESSION_HOURS });
 }
@@ -778,9 +842,13 @@ export async function trialSubmission(request, env, ctx) {
   }
   const b0 = await advanceExpired(env, ctx, me.batch_id);
   if (b0) me = { ...me, batch_status: b0.status, current_session: b0.current_session, session_deadline_at: b0.session_deadline_at };
-  if (me.batch_status !== "ready") return json({ error: "まだ提出できるセッションがありません（開校前か完了後です）" }, 409);
   const body = await request.json().catch(() => null);
   if (!body || typeof body !== "object" || Array.isArray(body)) return json({ error: "入力が不正です" }, 400);
+  const want = parseSession(body.session);
+  if (!want.ok) return json({ error: SESSION_REQUIRED }, 400);
+  const changed = sessionChanged(authz.me, me, want.value);
+  if (changed) return changed;
+  if (me.batch_status !== "ready") return json({ error: "まだ提出できるセッションがありません（開校前か完了後です）" }, 409);
   const phase = body.phase;
   if (phase !== "draft" && phase !== "final") return json({ error: "phase は draft か final です" }, 400);
   const text = cleanText(body.body, 4000);
@@ -817,9 +885,16 @@ export async function trialSubmission(request, env, ctx) {
   const s = scrubPayload({ body: text, process_log: processLog, reason, ...(letter ? { letter } : {}) });
   const id = crypto.randomUUID();
   try {
-    await env.DB.prepare(
-      "INSERT INTO trial_submissions (id, batch_id, student_id, session, phase, body, process_log, reason, letter) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9)"
+    // 書き込む瞬間にも、クラスがそのセッションのままであることを条件にする（Cron と同時でも入れ違わない）
+    const ins = await env.DB.prepare(
+      `INSERT INTO trial_submissions (id, batch_id, student_id, session, phase, body, process_log, reason, letter)
+       SELECT ?1,?2,?3,?4,?5,?6,?7,?8,?9
+       WHERE EXISTS (SELECT 1 FROM trial_batches WHERE id=?2 AND status='ready' AND current_session=?4)`
     ).bind(id, me.batch_id, me.student_id, session, phase, s.body, s.process_log, s.reason, s.letter ?? null).run();
+    if (!ins.meta?.changes) {
+      const now = await env.DB.prepare(BATCH_STATE_SQL).bind(me.batch_id).first();
+      return sessionChanged(me, { ...me, batch_status: now?.status, current_session: now?.current_session, session_deadline_at: now?.session_deadline_at }, session);
+    }
   } catch (e) {
     if (String(e).includes("UNIQUE")) return json({ error: "このセッションのその段階は提出済みです（下書き1回・最終1回）" }, 409);
     throw e;

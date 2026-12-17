@@ -42,12 +42,12 @@ const work = (extra = {}) => ({ body: "作品の本文", process_log: "最初に
 
 async function finishSession(env, students, session) {
   for (const s of students) {
-    assert.equal((await call(env, "POST", "/api/trial/attendance", { token: s.token })).status, 200);
-    const draft = await call(env, "POST", "/api/trial/submissions", { token: s.token, body: work({ phase: "draft", ...(session === 1 ? { letter_to_future_self: "3回目の自分へ" } : {}) }) });
+    assert.equal((await call(env, "POST", "/api/trial/attendance", { token: s.token, body: { session } })).status, 200);
+    const draft = await call(env, "POST", "/api/trial/submissions", { token: s.token, body: work({ session, phase: "draft", ...(session === 1 ? { letter_to_future_self: "3回目の自分へ" } : {}) }) });
     assert.equal(draft.status, 201, JSON.stringify(draft.json));
   }
   for (const s of students) {
-    const fin = await call(env, "POST", "/api/trial/submissions", { token: s.token, body: work({ phase: "final", ...(session === 3 ? { letter_reply: "過去の自分へ" } : {}) }) });
+    const fin = await call(env, "POST", "/api/trial/submissions", { token: s.token, body: work({ session, phase: "final", ...(session === 3 ? { letter_reply: "過去の自分へ" } : {}) }) });
     assert.equal(fin.status, 201, JSON.stringify(fin.json));
   }
 }
@@ -99,17 +99,17 @@ test("#27 学級活動：自分の下書きを出すまで同級生の下書き�
   const [a, b, c, d] = await openClass(env);
   await finishSession(env, [a, b, c, d], 1);
   await finishSession(env, [a, b, c, d], 2);
-  for (const s of [a, b, c, d]) await call(env, "POST", "/api/trial/attendance", { token: s.token });
+  for (const s of [a, b, c, d]) await call(env, "POST", "/api/trial/attendance", { token: s.token, body: { session: 3 } });
   // b・c が先に下書きを出す
   for (const s of [b, c]) {
-    assert.equal((await call(env, "POST", "/api/trial/submissions", { token: s.token, body: work({ phase: "draft" }) })).status, 201);
+    assert.equal((await call(env, "POST", "/api/trial/submissions", { token: s.token, body: work({ session: 3, phase: "draft" }) })).status, 201);
   }
   let me = await call(env, "GET", "/api/trial/me", { token: a.token });
   assert.equal(me.json.current_session.session, 3);
   assert.deepEqual(me.json.current_session.peer_drafts, []);
   assert.ok(me.json.current_session.peer_drafts_note);
 
-  assert.equal((await call(env, "POST", "/api/trial/submissions", { token: a.token, body: work({ phase: "draft" }) })).status, 201);
+  assert.equal((await call(env, "POST", "/api/trial/submissions", { token: a.token, body: work({ session: 3, phase: "draft" }) })).status, 201);
   me = await call(env, "GET", "/api/trial/me", { token: a.token });
   const names = me.json.current_session.peer_drafts.map((p) => p.student_name).sort();
   assert.deepEqual(names, ["うみ", "そら"].sort());

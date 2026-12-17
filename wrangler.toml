@@ -7,9 +7,11 @@ directory = "./public"
 binding = "ASSETS"
 run_worker_first = true
 
-# 登校バッチ: 週3回（月・水・金 8:00 JST = 前日 23:00 UTC）
+# Cron は2種類。src/index.js の scheduled が event.cron で見分ける。
+#  - 登校バッチ: 週3回（月・水・金 8:00 JST = 前日 23:00 UTC）
+#  - 体験入学の期限切れの進行: 毎時17分（文字列は src/index.js の TRIAL_SWEEP_CRON と一致させる）
 [triggers]
-crons = ["0 23 * * SUN,TUE,THU"]
+crons = ["0 23 * * SUN,TUE,THU", "17 * * * *"]
 
 [[d1_databases]]
 binding = "DB"

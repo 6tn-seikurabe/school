@@ -136,7 +136,7 @@ test("#63 4人目の確定のあと開校の書き込みで落ちても、次の
   assert.deepEqual(classes(env), [{ cohort_no: 1, status: "ready", enrolled: 4 }]);
   assert.equal(q(env, "SELECT COUNT(*) AS c FROM trial_events WHERE event='batch_opened'")[0].c, 1);
   assert.deepEqual(sent.map((p) => p.event), ["batch_ready"], "開校の通知も1回届く");
-  assert.equal((await call(env, "POST", "/api/trial/attendance", { token: last.token })).status, 200);
+  assert.equal((await call(env, "POST", "/api/trial/attendance", { token: last.token, body: { session: 1 } })).status, 200);
 });
 
 test("#63 #29 招待コード認証が途中で落ちても、コードだけ消費された状態にならない", async () => {

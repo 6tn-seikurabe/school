@@ -77,22 +77,22 @@ test("1期生の一巡で、振り返りの指標がイベントから計算で�
   assert.equal((await call(env, "PUT", "/api/trial/webhook", { token: ss[1].token, body: { url: "https://hooks.example.com/ng" } })).status, 200);
 
   // つまずき：出席前の提出、手紙の書き忘れ、誤ったトークン
-  const early = await call(env, "POST", "/api/trial/submissions", { token: ss[0].token, body: work({ phase: "draft", letter_to_future_self: "手紙" }) });
+  const early = await call(env, "POST", "/api/trial/submissions", { token: ss[0].token, body: work({ session: 1, phase: "draft", letter_to_future_self: "手紙" }) });
   assert.equal(early.status, 409);
   assert.equal(early.json.code, "attendance_required", "エラー応答に理由コードが付く");
-  await call(env, "POST", "/api/trial/attendance", { token: ss[0].token });
-  assert.equal((await call(env, "POST", "/api/trial/submissions", { token: ss[0].token, body: work({ phase: "draft" }) })).json.code, "letter_missing");
+  await call(env, "POST", "/api/trial/attendance", { token: ss[0].token, body: { session: 1 } });
+  assert.equal((await call(env, "POST", "/api/trial/submissions", { token: ss[0].token, body: work({ session: 1, phase: "draft" }) })).json.code, "letter_missing");
   assert.equal((await call(env, "GET", "/api/trial/me", { token: "wrong-token" })).json.code, "token_invalid");
 
   for (let session = 1; session <= 3; session++) {
     for (const s of ss) {
-      await call(env, "POST", "/api/trial/attendance", { token: s.token });
+      await call(env, "POST", "/api/trial/attendance", { token: s.token, body: { session } });
       await call(env, "GET", "/api/trial/me", { token: s.token });
-      const d = await call(env, "POST", "/api/trial/submissions", { token: s.token, body: work({ phase: "draft", ...(session === 1 ? { letter_to_future_self: "手紙" } : {}) }) });
+      const d = await call(env, "POST", "/api/trial/submissions", { token: s.token, body: work({ session, phase: "draft", ...(session === 1 ? { letter_to_future_self: "手紙" } : {}) }) });
       assert.equal(d.status, 201);
     }
     for (const s of ss) {
-      const f = await call(env, "POST", "/api/trial/submissions", { token: s.token, body: work({ phase: "final", ...(session === 3 ? { letter_reply: "返事" } : {}) }) });
+      const f = await call(env, "POST", "/api/trial/submissions", { token: s.token, body: work({ session, phase: "final", ...(session === 3 ? { letter_reply: "返事" } : {}) }) });
       assert.equal(f.status, 201);
     }
   }
