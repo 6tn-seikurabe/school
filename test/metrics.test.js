@@ -148,7 +148,7 @@ test("1期生の一巡で、振り返りの指標がイベントから計算で�
   assert.equal(await count("event='webhook_registered'"), 2);
 
   // 閲覧と書き出し
-  const reads = await rows(env, "SELECT resource, session, count FROM trial_reads WHERE student_ref=?1 ORDER BY resource, session", ss[0].id);
+  const reads = await rows(env, "SELECT resource, session, count FROM trial_reads WHERE student_ref=?1 AND resource IN ('me','contact_book') ORDER BY resource, session", ss[0].id);
   assert.deepEqual(reads.map((r) => [r.resource, r.session]), [["contact_book", 4], ["me", 1], ["me", 2], ["me", 3]]);
   assert.equal(await count("event='exported' AND attr='md'"), 1);
 

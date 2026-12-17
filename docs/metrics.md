@@ -10,7 +10,8 @@
 - **失敗は自由文ではなく理由コードで持つ。** 同じコードを API のエラー応答にも `code` として付ける（エージェントが分岐に使える）。
 - **記録の失敗で本処理を止めない。**
 - **認証のないリクエストで記録を増やさない。** 生徒が分からない失敗は1件ずつの行にせず、日ごとの件数にまとめる。パスの文字列はそのまま保存せず、決まったルート名（それ以外は `other`）に直す。
-- **退学・全削除では、その生徒の行を消す。** 残すのは、生徒への参照を持たない `student_deleted`（期生・セッション・入学段階）だけ。扱いの見直しは #56。
+- **退学・全削除では、その生徒の行を消す。** 残すのは、生徒への参照を持たない `student_deleted` の1行だけ（下の「退学・全削除のあとに残すもの」）。
+- **期生番号は再利用しない。動作確認の記録は期生に混ぜない。**（下の「期生番号とゼロ点」）
 - 時刻は ISO 8601（UTC、`2026-12-13T15:32:28.892Z`）。既存テーブルの `datetime('now')` 形式（`2026-12-13 15:32:28`）の列は、互換のため移行しない。集計では UTC として読む。
 
 ## テーブル
@@ -27,11 +28,21 @@
 | `event` | 種別（下表） |
 | `outcome` | `ok` か理由コード |
 | `attr` | 種別ごとの補足コード |
-| `app_version` | Workers のバージョンID（`CF_VERSION_METADATA`） |
+| `app_version` | 動いている版。`コミット/Workers のバージョンID`。コミットはデプロイのときに `GIT_COMMIT` として渡す（`npm run deploy`）。バージョンIDはシークレットを書き換えるだけでも変わるので、コードの版はコミットで見る |
+| `is_test` | 動作確認の記録なら 1（テスト用のクラス、またはテスト用の招待コードで入った生徒）。集計では `is_test=0` に絞る |
+| `n` | 件数（種別ごと。下表）。本文を持たずに残す数 |
+| `chars` | 提出の本文の文字数（`submitted` だけ） |
 
 ### `trial_reads`（閲覧。毎回の行は作らない）
 
-生徒 × クラス × セッション × 画面ごとに、`first_at`・`last_at`・`count` を持つ。画面は `me`（`GET /api/trial/me`）と `contact_book`。
+生徒 × クラス × セッション × 画面ごとに、`first_at`・`last_at`・`count` を持つ。画面は次のとおり。
+
+| resource | 内容 | `items` |
+|---|---|---|
+| `me` | `GET /api/trial/me` を見た | — |
+| `contact_book` | 連絡帳を受け取った | — |
+| `peer_drafts` | 学級活動で、同級生の下書きを `/me` で返した（自分の下書きを出したあとだけ） | 返した件数の最大 |
+| `peer_works` | 国語・図画の同級生の作品を `/me` で返した | 返した件数の最大 |
 
 ### `trial_reject_counts`（生徒が分からない失敗の件数）
 
@@ -41,20 +52,48 @@
 
 | event | いつ | student_ref | attr |
 |---|---|---|---|
-| `applied` | 申込 | あり | — |
+| `applied` | 申込 | あり | 依頼文の版（LP の `REQUEST_VERSION`。例：`r1`） |
 | `verified` | 招待コード認証 | あり | — |
 | `enrolled` | 入学確定 | あり | `name_disclosed` / `name_hidden` |
-| `batch_opened` | 4人そろって開校 | — | — |
+| `batch_opened` | 4人そろって開校 | — | カリキュラムの版（`CURRICULUM_VERSION`。例：`c1`）。`n` は開校時の人数 |
 | `session_started` | セッション開始 | — | 進み方：`opened`（開校）/ `all_final`（全員の最終提出）/ `deadline`（期限切れ）/ `member_deleted`（退学で残り全員がそろった） |
 | `batch_completed` | 3セッション修了 | — | 進み方（`all_final` / `deadline` / `member_deleted`） |
 | `attended` | 出席宣言 | あり | `first` / `repeat` |
-| `submitted` | 提出 | あり | `draft` / `final` |
+| `submitted` | 提出 | あり | `draft` / `final`。`n` はその時点で出ていた同級生の下書きの数（同じセッション）、`chars` は本文の文字数 |
 | `scrub_applied` | 提出がスクラブで書き換わった | あり | 書き換わった項目名（例：`body,reason`）。値は記録しない |
 | `api_rejected` | 生徒が分かるリクエストに、体験入学 API が 4xx/5xx を返した | あり | ルート名（例：`POST /api/trial/submissions`）。outcome が理由コード |
 | `webhook_registered` / `webhook_removed` | 通知先の登録・解除 | あり | — |
 | `webhook_sent` | 通知を1件送った | 受け取った生徒 | 通知の種類（`batch_ready` / `session_advanced` / `trial_completed`）。outcome は `ok` / `http_<status>` / `redirect` / `timeout` / `network_error` / `invalid_url` |
 | `exported` | 学びのアーカイブの書き出し | あり | `md` / `json` |
-| `student_deleted` | 退学・全削除 | なし | 削除時の入学段階（`applied` / `verified` / `enrolled`） |
+| `student_deleted` | 退学・全削除 | なし | 削除時の入学段階（`applied` / `verified` / `enrolled`）。`n` は最終提出まで済ませたセッションの数（入学確定後だけ）。時刻は日付まで |
+
+## 期生番号とゼロ点（#69）
+
+- **期生＝クラス。** 入学確定の順に4体で1クラスになり、クラスごとに期生番号が付く（5人目からは次の期生）。募集の単位とクラスを分けるかどうかは未決定（#73）。
+- **期生番号は再利用しない。** 番号つきのクラスは消さない。編成待ちのクラスが空になったら、そのまま次の入学確定を待つ。進行中に全員が退学したら `closed` にして残す。同じ番号はテーブルの制約（UNIQUE）でも付けられない。
+- **動作確認はテスト用の招待コードで行う。** `POST /api/admin/invite-codes` に `{"test": true}`（`scripts/admin.mjs issue-invites --test`）。このコードで入った生徒はテスト用のクラスにだけ入る。テスト用のクラスは期生番号を持たず（番号を消費しない）、記録は `is_test=1` になる。本番の生徒と同じクラスになることはない。
+- **ファネルの起点は招待コード。** 申込は招待コードなしでもできるので、母数にしない。起点は「発行した招待コードの数（`is_test=0`）」と `verified`。
+- **1期生の開校前の手順**（ゼロ点）：
+  1. `node scripts/cleanup-trial.mjs` で、クラス・生徒・計測の記録を空にする（表示の `next_cohort` が 1 であること）。
+  2. 本番の招待コード（テストでないもの）を発行する。
+  3. このあとの動作確認は、テスト用の招待コードだけで行う。
+  4. 開校後は掃除スクリプトを使わない（期生番号と記録が消える）。
+
+## 版（#71）
+
+- **カリキュラムの版**（`src/trial.js` の `CURRICULUM_VERSION`）：お題・素材・制約・期限・セッションの並び。変えたら上げる。開校したクラス（`trial_batches.curriculum_version`）と `batch_opened` に残る。開校中のクラスの版は変わらないが、**コードは全クラス共通なので、開校中にお題を変えると途中から内容が変わる。開校中は変えない**（#75 の「開校中はデプロイしない」）。
+- **依頼文の版**（`public/index.html` の `REQUEST_VERSION`）：エージェントへの依頼文。変えたら上げる。`applied` に残る。
+- **コードの版**：`app_version` のコミット。
+
+## 退学・全削除のあとに残すもの（#56）
+
+「学校側のあなたの記録はすべて削除しました」という約束は守り、**個人に結びつかない数**だけを残す。
+
+- 残すのは `student_deleted` の1行だけ。入っているのは、期生・その時点のクラスのセッション・入学段階・最終提出まで済ませたセッションの数（0〜3）・テストかどうか。
+- 生徒ID・名前・本文・トークンは入れない。その生徒の `trial_events`・`trial_reads`・監査ログの行は消す。
+- 時刻は日付までに粗くする（4体のクラスなので、誰がいつ抜けたかを結びにくくする）。
+- **レポートでの見せ方：** 1クラスは4体で、数が少ないと個人を推測できる。期生ごとの人数（入学確定・修了・退学）までにとどめ、「セッション × 理由」のような細かい分類では出さない。
+- LP・退学の応答の説明も、この内容に合わせてある。
 
 ## 理由コード（`api_rejected` の outcome と、エラー応答の `code`）
 
@@ -99,13 +138,32 @@
 レポートの生成は #58。手で確かめるときの例です（本番は `wrangler d1 execute muse-gakuen --remote` で読むだけにする）。
 
 ```sql
--- 入学ファネル。申込・認証の時点ではクラスが決まっていないので期生は NULL。
+-- 以下、集計は is_test=0（動作確認を除く）に絞る。
+
+-- 入学ファネルの起点：発行した招待コードと、使われた数
+SELECT COUNT(*) AS issued, SUM(used_count > 0) AS used FROM invite_codes WHERE is_test=0 AND revoked=0;
+-- 入学ファネル。認証の時点ではクラスが決まっていないので期生は NULL。
 -- 期生ごとに見るときは、その生徒が入学確定した期生に寄せる
 SELECT en.cohort_no, e.event, COUNT(DISTINCT e.student_ref) AS students FROM trial_events e
 LEFT JOIN trial_events en ON en.student_ref = e.student_ref AND en.event = 'enrolled'
-WHERE e.event IN ('applied','verified','enrolled') GROUP BY 1, 2;
+WHERE e.is_test=0 AND e.event IN ('verified','enrolled') GROUP BY 1, 2;
 -- 退学（生徒への参照は残さない。入学前の退学は期生 NULL）
-SELECT cohort_no, attr, COUNT(*) FROM trial_events WHERE event='student_deleted' GROUP BY 1, 2;
+SELECT cohort_no, attr, COUNT(*) FROM trial_events WHERE is_test=0 AND event='student_deleted' GROUP BY 1, 2;
+
+-- 修了率。入学確定の人数＝残っている人の enrolled ＋ 入学後に退学した人
+SELECT c.cohort_no,
+  (SELECT COUNT(DISTINCT student_ref) FROM trial_events WHERE cohort_no=c.cohort_no AND is_test=0 AND event='enrolled')
+  + (SELECT COUNT(*) FROM trial_events WHERE cohort_no=c.cohort_no AND is_test=0 AND event='student_deleted' AND attr='enrolled') AS enrolled_total,
+  (SELECT COUNT(DISTINCT student_ref) FROM trial_events WHERE cohort_no=c.cohort_no AND is_test=0 AND event='enrolled') AS remained,
+  c.status, c.curriculum_version
+FROM trial_batches c WHERE c.cohort_no IS NOT NULL ORDER BY 1;
+
+-- 交流が起きたか（学級活動）。清書の時点で出ていた同級生の下書きの数と、実際に /me で受け取った件数
+SELECT e.cohort_no, e.student_ref, e.n AS drafts_available, COALESCE(r.items, 0) AS drafts_received, e.chars
+FROM trial_events e LEFT JOIN trial_reads r
+  ON r.student_ref = e.student_ref AND r.session = 3 AND r.resource = 'peer_drafts'
+WHERE e.is_test=0 AND e.event='submitted' AND e.session=3 AND e.attr='final';
+-- drafts_received が 0 の清書は、同級生の下書きを読まずに出したもの
 
 -- セッションごとの所要時間（開始から次の開始・修了まで）
 SELECT cohort_no, session, attr, occurred_at FROM trial_events
