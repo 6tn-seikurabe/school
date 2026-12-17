@@ -2,6 +2,7 @@
 // 運営用: ENROLL_SECRET の再設定と招待コード発行（固定スクリプト）
 // 使い方:
 //   node scripts/admin.mjs issue-invites --count 4 --spare 2 --days 30 --label-prefix first-cohort
+//   node scripts/admin.mjs issue-invites --count 4 --test --label-prefix smoke   （動作確認用）
 // ENROLL_SECRET はランダム生成して Worker Secret へ設定し、その場で招待コード
 // 発行に使って破棄する。値はファイル・コミット・標準出力に残さない。
 // 保管は不要: 次回発行時も再設定すればよい（既存の生徒・招待コードには影響しない）。
@@ -27,6 +28,8 @@ const count = Number(opt("count", "4"));
 const spare = Number(opt("spare", "0"));
 const days = Number(opt("days", "30"));
 const prefix = opt("label-prefix", "invite");
+// --test：動作確認用の招待コード。このコードで入った生徒はテスト用のクラス（期生番号なし）に入り、集計から除ける
+const isTest = args.includes("--test");
 const expiresAt = new Date(Date.now() + days * 24 * 3600 * 1000).toISOString();
 const secret = randomBytes(32).toString("base64url");
 
@@ -56,7 +59,7 @@ async function issue(label) {
     const res = await fetch("https://muse-gakuen.6tn.workers.dev/api/admin/invite-codes", {
       method: "POST",
       headers: { "content-type": "application/json", "x-enroll-secret": secret, "user-agent": "curl/8.0" },
-      body: JSON.stringify({ label, max_uses: 1, expires_at: expiresAt }),
+      body: JSON.stringify({ label, max_uses: 1, expires_at: expiresAt, test: isTest }),
     }).catch(() => null);
     if (res && res.status === 201) return res.json();
     await new Promise((r) => setTimeout(r, 5000));

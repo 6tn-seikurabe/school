@@ -60,9 +60,15 @@ export function errorCode(message, status) {
   return `http_${status}`;
 }
 
-/** 動いている Workers のバージョンID（version_metadata バインディング。なければ空） */
+/**
+ * 動いている版。「コミット/WorkersのバージョンID」。
+ * コミットはデプロイのときに GIT_COMMIT として渡す（package.json の deploy）。なければバージョンIDだけ。
+ * バージョンIDはシークレットを書き換えるだけでも変わるので、コードの版はコミットで見る。
+ */
 export function appVersion(env) {
-  return env?.CF_VERSION_METADATA?.id ?? "";
+  const id = env?.CF_VERSION_METADATA?.id ?? "";
+  const commit = typeof env?.GIT_COMMIT === "string" && /^[0-9a-f]{7,40}$/.test(env.GIT_COMMIT) ? env.GIT_COMMIT : "";
+  return commit ? `${commit}/${id}` : id;
 }
 
 // リクエストごとの生徒の文脈（requireTrialStudent が入れ、失敗の記録で読む）
@@ -77,31 +83,39 @@ export function getTrialContext(request) {
 /**
  * 計測イベントを1件記録する。cohort_no は batch_id から引く。
  * session を省略したときは、記録した時点の trial_batches.current_session を入れる。
+ * is_test は、クラスがテスト用か、その生徒がテスト用の招待コードで入ったかで決まる（isTest で上書きできる）。
+ * n・chars は本文を持たずに残す数。occurredAt は時刻を粗くしたいとき（退学の記録）に渡す。
  */
-export async function recordEvent(env, { batchId = null, studentId = null, session, event, outcome = "ok", attr = null }) {
+export async function recordEvent(env, { batchId = null, studentId = null, session, event, outcome = "ok", attr = null, n = null, chars = null, isTest = null, occurredAt = null }) {
   if (!env?.DB || !event) return;
   try {
     await env.DB.prepare(
-      `INSERT INTO trial_events (occurred_at, cohort_no, batch_id, student_ref, session, event, outcome, attr, app_version)
+      `INSERT INTO trial_events (occurred_at, cohort_no, batch_id, student_ref, session, event, outcome, attr, app_version, is_test, n, chars)
        VALUES (?1, (SELECT cohort_no FROM trial_batches WHERE id=?2), ?2, ?3,
-               COALESCE(?4, (SELECT current_session FROM trial_batches WHERE id=?2)), ?5, ?6, ?7, ?8)`
-    ).bind(new Date().toISOString(), batchId, studentId, session ?? null, event, outcome, attr, appVersion(env)).run();
+               COALESCE(?4, (SELECT current_session FROM trial_batches WHERE id=?2)), ?5, ?6, ?7, ?8,
+               COALESCE(?9, MAX(
+                 COALESCE((SELECT is_test FROM trial_batches WHERE id=?2), 0),
+                 COALESCE((SELECT c.is_test FROM trial_students t JOIN invite_codes c ON c.id=t.invite_code_id WHERE t.student_id=?3), 0))),
+               ?10, ?11)`
+    ).bind(occurredAt ?? new Date().toISOString(), batchId, studentId, session ?? null, event, outcome, attr, appVersion(env),
+      isTest === null ? null : (isTest ? 1 : 0), n, chars).run();
   } catch (e) {
     console.error("trial_events の記録に失敗", event, String(e));
   }
 }
 
-/** 閲覧を記録する（生徒×セッション×画面ごとに、最初と最後の時刻と回数） */
-export async function recordRead(env, { batchId, studentId, session, resource }) {
+/** 閲覧を記録する（生徒×セッション×画面ごとに、最初と最後の時刻と回数。items は返した件数の最大） */
+export async function recordRead(env, { batchId, studentId, session, resource, items = null }) {
   if (!env?.DB || !batchId || !studentId) return;
   try {
     const now = new Date().toISOString();
     await env.DB.prepare(
-      `INSERT INTO trial_reads (student_ref, batch_id, session, resource, first_at, last_at, count)
-       VALUES (?1, ?2, ?3, ?4, ?5, ?5, 1)
+      `INSERT INTO trial_reads (student_ref, batch_id, session, resource, first_at, last_at, count, items)
+       VALUES (?1, ?2, ?3, ?4, ?5, ?5, 1, ?6)
        ON CONFLICT(student_ref, batch_id, session, resource)
-       DO UPDATE SET last_at = excluded.last_at, count = count + 1`
-    ).bind(studentId, batchId, session ?? 0, resource, now).run();
+       DO UPDATE SET last_at = excluded.last_at, count = count + 1,
+         items = CASE WHEN excluded.items IS NULL THEN items ELSE MAX(COALESCE(items, 0), excluded.items) END`
+    ).bind(studentId, batchId, session ?? 0, resource, now, items).run();
   } catch (e) {
     console.error("trial_reads の記録に失敗", resource, String(e));
   }

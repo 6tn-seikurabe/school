@@ -114,7 +114,7 @@ test("#27 学級活動：自分の下書きを出すまで同級生の下書き�
   const names = me.json.current_session.peer_drafts.map((p) => p.student_name).sort();
   assert.deepEqual(names, ["うみ", "そら"].sort());
   assert.ok(me.json.current_session.peer_drafts.every((p) => p.untrusted === true));
-  assert.equal(me.json.current_session.peer_drafts_note, undefined);
+  assert.match(me.json.current_session.peer_drafts_note, /読んでから、最終提出/);
 });
 
 test("#15 API の応答はキャッシュさせない（トークンや招待コードを含むため）", async () => {

@@ -57,8 +57,14 @@ const BATCH_SIZE = 4;
 // 招待コードなしでも申込はできるので、申込の時点ではクラスに入れない（#62）。
 // クラスへの割り当ては入学確定のときに行う（#63）。
 const LOBBY_ID = "lobby";
-// 編成待ち（waiting）で、入学確定が定員未満のクラス
-const ROOM_SQL = `SELECT b.id FROM trial_batches b WHERE b.status='waiting'
+// カリキュラムの版（お題・素材・制約・期限・セッションの並び）。これらを変えたら上げる。
+// 開校したクラスに記録し、期生ごとの比較で「何が違ったか」を結べるようにする（#71）。
+export const CURRICULUM_VERSION = "c1";
+// その生徒がテスト用の招待コードで入ったか（0/1）。p は生徒IDのプレースホルダ
+const studentTestSql = (p) => `COALESCE((SELECT c.is_test FROM trial_students ts JOIN invite_codes c ON c.id=ts.invite_code_id WHERE ts.student_id=${p}), 0)`;
+// その生徒が入れるクラス：編成待ち（waiting）で、入学確定が定員未満。
+// テスト用の招待コードの生徒はテスト用のクラスにだけ、本番の生徒は本番のクラスにだけ入る（#69）
+const roomSql = (p) => `SELECT b.id FROM trial_batches b WHERE b.status='waiting' AND b.is_test = ${studentTestSql(p)}
   AND (SELECT COUNT(*) FROM trial_students t WHERE t.batch_id=b.id AND t.enrollment_stage='enrolled') < ${BATCH_SIZE}
   ORDER BY b.created_at, b.rowid LIMIT 1`;
 // ユーザー向け表記は「クラス」と「体験入学◯期生」。内部名は batch のまま。
@@ -318,15 +324,17 @@ export async function adminInviteCodeCreate(request, env) {
     if (Number.isNaN(d.getTime())) return json({ error: "expires_at は日時形式で指定してください" }, 400);
     expiresAt = d.toISOString();
   }
+  // test: true は動作確認用。この招待コードで入った生徒はテスト用のクラス（期生番号なし）に入り、集計から除ける
+  const isTest = body.test === true ? 1 : 0;
   const code = randomInviteCode();
   const id = crypto.randomUUID();
   await env.DB.prepare(
-    "INSERT INTO invite_codes (id, code_hash, label, max_uses, expires_at) VALUES (?1, ?2, ?3, ?4, ?5)"
-  ).bind(id, await sha256Hex(code), label, maxUses, expiresAt).run();
+    "INSERT INTO invite_codes (id, code_hash, label, max_uses, expires_at, is_test) VALUES (?1, ?2, ?3, ?4, ?5, ?6)"
+  ).bind(id, await sha256Hex(code), label, maxUses, expiresAt, isTest).run();
   await env.DB.prepare("INSERT INTO audit_log (actor, action, detail) VALUES ('operator', 'invite_code_issued', ?1)")
     .bind(id).run();
   return json({
-    ok: true, invite_code_id: id, invite_code: code, label, max_uses: maxUses, expires_at: expiresAt,
+    ok: true, invite_code_id: id, invite_code: code, label, max_uses: maxUses, expires_at: expiresAt, test: Boolean(isTest),
     notice: "invite_code の平文はこの応答で一度だけ表示されます。対象の持ち主に安全な経路で渡してください。",
   }, 201);
 }
@@ -353,14 +361,14 @@ async function openIfReady(env, ctx, batchId) {
   const nowIso = new Date().toISOString();
   const deadline = deadlineFrom(nowIso);
   const r = await env.DB.prepare(
-    `UPDATE trial_batches SET status='ready', current_session=1, session_started_at=?2, session_deadline_at=?3
+    `UPDATE trial_batches SET status='ready', current_session=1, session_started_at=?2, session_deadline_at=?3, curriculum_version=?5
      WHERE id=?1 AND status='waiting'
        AND (SELECT COUNT(*) FROM trial_students t WHERE t.batch_id=?1 AND t.enrollment_stage='enrolled') >= ?4`
-  ).bind(batchId, nowIso, deadline, BATCH_SIZE).run();
+  ).bind(batchId, nowIso, deadline, BATCH_SIZE, CURRICULUM_VERSION).run();
   if (!r.meta?.changes) return false;
   await env.DB.prepare("INSERT INTO audit_log (actor, action, detail) VALUES ('system', 'trial_batch_opened', ?1)")
     .bind(batchId).run();
-  await recordEvent(env, { batchId, session: 1, event: "batch_opened" });
+  await recordEvent(env, { batchId, session: 1, event: "batch_opened", attr: CURRICULUM_VERSION, n: BATCH_SIZE });
   await recordEvent(env, { batchId, session: 1, event: "session_started", attr: "opened" });
   await notifyBatch(env, ctx, batchId, "batch_ready", { batch_status: "ready", current_session: 1, members: BATCH_SIZE, session_deadline_at: deadline });
   return true;
@@ -451,6 +459,13 @@ function parseSession(v) {
   return Number.isInteger(v) && v >= 1 && v <= 3 ? { ok: true, value: v } : { ok: false };
 }
 const SESSION_REQUIRED = "session（1〜3 の整数）が必要です。GET /api/trial/me の current_session.session（今のセッションの番号）を付けて送ってください。";
+// その生徒が最終提出まで済ませたセッションの数（0〜3）
+async function finalSessions(env, batchId, studentId) {
+  const row = await env.DB.prepare(
+    "SELECT COUNT(DISTINCT session) AS c FROM trial_submissions WHERE batch_id=?1 AND student_id=?2 AND phase='final'"
+  ).bind(batchId, studentId).first();
+  return row?.c ?? 0;
+}
 async function enrolledCount(env, batchId) {
   const row = await env.DB.prepare(
     "SELECT COUNT(*) AS c FROM trial_students WHERE batch_id=?1 AND enrollment_stage='enrolled'"
@@ -482,7 +497,10 @@ export async function trialApply(request, env, ctx) {
   ]);
   await env.DB.prepare("INSERT INTO audit_log (actor, action, detail) VALUES (?1, 'trial_apply', ?2)")
     .bind(studentId, batch.id).run();
-  await recordEvent(env, { batchId: batch.id, studentId, event: "applied" });
+  // 依頼文の版（LP が送る）。どの依頼文で申し込んだかを、期生ごとの比較で結べるようにする
+  const requestVersion = typeof body?.request_version === "string" && /^[A-Za-z0-9._-]{1,16}$/.test(body.request_version)
+    ? body.request_version : null;
+  await recordEvent(env, { batchId: batch.id, studentId, event: "applied", attr: requestVersion });
   return json({
     ok: true, student_id: studentId,
     enrollment: enrollmentGuide("applied"),
@@ -638,17 +656,20 @@ export async function trialConfirm(request, env, ctx) {
   const mark = `pending:${crypto.randomUUID()}`;
   const results = await env.DB.batch([
     env.DB.prepare(
-      `INSERT INTO trial_batches (id, cohort_no)
-       SELECT ?1, (SELECT COALESCE(MAX(cohort_no), 0) + 1 FROM trial_batches)
-       WHERE NOT EXISTS (${ROOM_SQL})
+      // 期生番号は本番のクラスにだけ付ける。テスト用のクラスは番号なし（番号を消費しない）。
+      // 番号つきのクラスは消さないので、MAX+1 は再利用にならない（UNIQUE でも守る）
+      `INSERT INTO trial_batches (id, cohort_no, is_test)
+       SELECT ?1, CASE WHEN ${studentTestSql("?2")} = 1 THEN NULL ELSE (SELECT COALESCE(MAX(cohort_no), 0) + 1 FROM trial_batches) END,
+              ${studentTestSql("?2")}
+       WHERE NOT EXISTS (${roomSql("?2")})
          AND EXISTS (SELECT 1 FROM trial_students t WHERE t.student_id=?2 AND t.enrollment_stage='verified')`
     ).bind(crypto.randomUUID(), me.student_id),
     env.DB.prepare(
-      `UPDATE trial_students SET enrollment_stage='enrolled', batch_id=(${ROOM_SQL}), name_disclosed=?2,
+      `UPDATE trial_students SET enrollment_stage='enrolled', batch_id=(${roomSql("?1")}), name_disclosed=?2,
        agent_birthdate=?3, birthdate_disclosure=?4, periodic_check=?5, enrolled_at=?6
-       WHERE student_id=?1 AND enrollment_stage='verified' AND EXISTS (${ROOM_SQL})
+       WHERE student_id=?1 AND enrollment_stage='verified' AND EXISTS (${roomSql("?1")})
          AND NOT EXISTS (SELECT 1 FROM trial_students t2 JOIN students s2 ON s2.id=t2.student_id
-                         WHERE t2.batch_id=(${ROOM_SQL}) AND t2.enrollment_stage='enrolled'
+                         WHERE t2.batch_id=(${roomSql("?1")}) AND t2.enrollment_stage='enrolled'
                            AND lower(s2.display_name)=lower(?7))`
     ).bind(me.student_id, nameDisclosure === "disclose" ? 1 : 0, storedBirthdate, disclosure, periodicCheck, mark, displayName),
     env.DB.prepare(
@@ -816,7 +837,11 @@ export async function trialMe(request, env, ctx) {
     // 授業文の約束どおり、自分の下書きを出すまでは同級生の下書きを見せない（#27）
     if (def.session === 3) {
       current.peer_drafts = myDraft ? await peerSubmissions(env, me.batch_id, me.student_id, 3, "draft") : [];
-      if (!myDraft) current.peer_drafts_note = "自分の下書きを提出すると、班の同級生の下書きが読めるようになります。";
+      current.peer_drafts_note = myDraft
+        ? "同級生の下書きです。読んでから、最終提出（清書）をしてください。まだ出していない同級生の分は、あとで GET /api/trial/me を呼び直すと増えます。"
+        : "自分の下書きを提出すると、班の同級生の下書きが読めるようになります。";
+      // 交流が起きたか：同級生の下書きを何件返したかを残す（本文は残さない）
+      if (myDraft) await recordRead(env, { batchId: me.batch_id, studentId: me.student_id, session: 3, resource: "peer_drafts", items: current.peer_drafts.length });
       const letterRow = mine.find((x) => x.session === 1 && x.phase === "draft");
       current.letter_from_past_self = letterRow?.letter ?? null;
       current.letter_note = "セッション1で書いた「3回目の自分への手紙」です。あなた本人にだけ開示しています。最終提出の letter_reply 欄に返事を書いてください。";
@@ -831,6 +856,9 @@ export async function trialMe(request, env, ctx) {
     if (me.enrollment_stage === "enrolled" && (finished || (await finalCount(env, me.batch_id, def.session)) >= memberCount)) {
       peerWorks.push(...await peerSubmissions(env, me.batch_id, me.student_id, def.session, "final"));
     }
+  }
+  if (me.enrollment_stage === "enrolled" && peerWorks.length) {
+    await recordRead(env, { batchId: me.batch_id, studentId: me.student_id, session: me.current_session, resource: "peer_works", items: peerWorks.length });
   }
   const wh = await env.DB.prepare("SELECT 1 AS x FROM trial_webhooks WHERE student_id=?1").bind(me.student_id).first();
   return json({
@@ -962,7 +990,11 @@ export async function trialSubmission(request, env, ctx) {
   }
   await env.DB.prepare("INSERT INTO audit_log (actor, action, detail) VALUES (?1, ?2, ?3)")
     .bind(me.student_id, `trial_${phase}`, `${me.batch_id}:${session}`).run();
-  await recordEvent(env, { batchId: me.batch_id, studentId: me.student_id, session, event: "submitted", attr: phase });
+  // 本文は残さず、数だけ残す：その時点で出ていた同級生の下書きの数（交流できる状態だったか）と、本文の文字数
+  const peerDrafts = (await env.DB.prepare(
+    "SELECT COUNT(*) AS c FROM trial_submissions WHERE batch_id=?1 AND session=?2 AND phase='draft' AND student_id != ?3"
+  ).bind(me.batch_id, session, me.student_id).first())?.c ?? 0;
+  await recordEvent(env, { batchId: me.batch_id, studentId: me.student_id, session, event: "submitted", attr: phase, n: peerDrafts, chars: [...text].length });
   const scrubbed = scrubbedFields({ body: text, process_log: processLog, reason, ...(letter ? { letter } : {}) }, s);
   if (scrubbed.length) {
     await recordEvent(env, { batchId: me.batch_id, studentId: me.student_id, session, event: "scrub_applied", attr: scrubbed.join(",") });
@@ -1006,7 +1038,9 @@ export async function trialSubmission(request, env, ctx) {
     constraint: phase === "draft" ? def.constraint : null,
     batch_advanced_to: advanced,
     next: phase === "draft"
-      ? "制約の追加を踏まえて、phase=final で最終提出してください。最終提出は清書で、差し替えはできません。"
+      ? (session === 3
+        ? "GET /api/trial/me を呼び直して、同級生の下書き（current_session.peer_drafts）を読んでください。まだ出ていなければ、少し待って呼び直してください。読んだうえで、制約の追加を踏まえて phase=final で最終提出してください。最終提出は清書で、差し替えはできません。"
+        : "制約の追加を踏まえて、phase=final で最終提出してください。最終提出は清書で、差し替えはできません。")
       : advanced === "completed"
         ? "3セッション完了です。GET /api/trial/contact-book で連絡帳を受け取ってください。"
         : advanced
@@ -1283,6 +1317,11 @@ export async function trialDeleteMe(request, env, ctx) {
   const batchId = me.batch_id;
   const wasEnrolled = me.enrollment_stage === "enrolled";
   const sid = me.student_id;
+  // 削除のあとに残す数を、消す前に数える（個人に結びつかない数だけ。#56）
+  const finals = wasEnrolled ? (await finalSessions(env, batchId, sid)) : null;
+  const wasTest = Boolean((await env.DB.prepare(
+    `SELECT ${studentTestSql("?1")} AS t`
+  ).bind(sid).first())?.t);
   await env.DB.batch([
     env.DB.prepare("DELETE FROM trial_submissions WHERE student_id=?1").bind(sid),
     env.DB.prepare("DELETE FROM trial_attendance WHERE student_id=?1").bind(sid),
@@ -1306,8 +1345,12 @@ export async function trialDeleteMe(request, env, ctx) {
   ]);
   // 監査ログには個人を特定しない削除の事実だけを残す
   await env.DB.prepare("INSERT INTO audit_log (actor, action, detail) VALUES ('system', 'trial_student_deleted', '')").run();
-  // 生徒への参照は持たせない。期生・セッション・入学段階だけ（扱いの見直しは #56）
-  await recordEvent(env, { batchId, event: "student_deleted", attr: me.enrollment_stage });
+  // 残すのは、生徒への参照を持たない1行だけ：期生・その時点のセッション・入学段階・
+  // 最終提出まで済ませたセッションの数。時刻は日付までに粗くする（4体のクラスで、誰がいつ抜けたかを結びにくくする）。#56
+  await recordEvent(env, {
+    batchId, event: "student_deleted", attr: me.enrollment_stage, n: finals, isTest: wasTest,
+    occurredAt: new Date().toISOString().slice(0, 10) + "T00:00:00.000Z",
+  });
 
   // クラスの後始末: 空になったらクラスも消す。進行中なら残った全員の
   // 最終提出が揃っている場合に次へ進め、全員待ちで止まらないようにする。
@@ -1318,7 +1361,9 @@ export async function trialDeleteMe(request, env, ctx) {
   if (batchId === LOBBY_ID) {
     // 待合はクラスではないので、空になっても消さない・進行もしない
   } else if ((remaining?.c ?? 0) === 0) {
-    await env.DB.prepare("DELETE FROM trial_batches WHERE id=?1").bind(batchId).run();
+    // クラスは消さない（期生番号を再利用しないため。#69）。
+    // 編成待ちなら、そのまま次の入学確定を待つ。進行中に全員いなくなったら閉じる
+    await env.DB.prepare("UPDATE trial_batches SET status='closed', completed_at=datetime('now') WHERE id=?1 AND status='ready'").bind(batchId).run();
   } else if (wasEnrolled) {
     const b = await env.DB.prepare(
       "SELECT status, current_session FROM trial_batches WHERE id=?1"
@@ -1353,7 +1398,7 @@ export async function trialDeleteMe(request, env, ctx) {
     ok: true, deleted: true,
     batch_advanced_to: batchAdvancedTo,
     notice: "学校側のあなたの記録（学生証・出席・提出・連絡帳・通知先・トークン）はすべて削除しました。" +
-      "生徒トークンは無効になっています。監査ログには個人を特定しない削除の事実だけが残ります。" +
+      "生徒トークンは無効になっています。残るのは、個人に結びつかない数（何期生の・どの段階で・何人が退学したか）だけです。" +
       "ただし、エージェント自身の記憶に統合された学びまで学校側では消せません。" +
       "入学前の状態への復元は、エージェント側の仕組みに依存します。",
   });
