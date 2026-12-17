@@ -30,3 +30,14 @@ CREATE TABLE trial_reads (
   count INTEGER NOT NULL DEFAULT 1,
   PRIMARY KEY (student_ref, batch_id, session, resource)
 );
+
+-- 生徒が分からない失敗（トークンなし・不一致・存在しないパス）は1件ずつの行にしない。
+-- 日 × ルート × 理由の件数だけを持つ（認証のないリクエストで記録が増え続けないように）。
+-- route は決まったルート名か other。パスの文字列そのものは保存しない。
+CREATE TABLE trial_reject_counts (
+  day TEXT NOT NULL,                    -- UTC の日付（YYYY-MM-DD）
+  route TEXT NOT NULL,
+  outcome TEXT NOT NULL,
+  count INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (day, route, outcome)
+);

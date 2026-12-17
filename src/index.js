@@ -117,10 +117,22 @@ function withApiHeaders(res) {
 
 export default {
   async fetch(request, env, ctx) {
-    const res = await handle(request, env, ctx);
     const path = new URL(request.url).pathname;
+    let res;
+    try {
+      res = await handle(request, env, ctx);
+    } catch (e) {
+      // 例外は Cloudflare のエラーページにせず、理由コードつきの 500 で返して記録に残す（中身は応答に出さない）
+      console.error("unhandled", request.method, path.startsWith("/api/") ? path.slice(0, 80) : "(page)", String(e));
+      if (!path.startsWith("/api/")) throw e;
+      res = Response.json({ code: "internal_error", error: "内部エラーが発生しました。時間をおいて再度お試しください。" }, { status: 500 });
+    }
     // 体験入学 API の失敗は理由コードつきで記録する（どこでつまずいたかを振り返るため。#44）
-    if (path.startsWith("/api/trial/") && res.status >= 400) await recordRejection(env, request, res);
+    // 応答は待たせない。記録の失敗は recordRejection の中で握る
+    if (path.startsWith("/api/trial/") && res.status >= 400) {
+      const p = recordRejection(env, request, res);
+      if (ctx?.waitUntil) ctx.waitUntil(p); else await p;
+    }
     return path.startsWith("/api/") ? withApiHeaders(res) : res;
   },
 

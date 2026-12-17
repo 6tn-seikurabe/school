@@ -9,6 +9,7 @@
 - **本文・名前・URL・トークンは記録しない。** 記録するのは種別・理由コード・期生・セッション・時刻・版だけ。
 - **失敗は自由文ではなく理由コードで持つ。** 同じコードを API のエラー応答にも `code` として付ける（エージェントが分岐に使える）。
 - **記録の失敗で本処理を止めない。**
+- **認証のないリクエストで記録を増やさない。** 生徒が分からない失敗は1件ずつの行にせず、日ごとの件数にまとめる。パスの文字列はそのまま保存せず、決まったルート名（それ以外は `other`）に直す。
 - **退学・全削除では、その生徒の行を消す。** 残すのは、生徒への参照を持たない `student_deleted`（期生・セッション・入学段階）だけ。扱いの見直しは #56。
 - 時刻は ISO 8601（UTC、`2026-12-13T15:32:28.892Z`）。既存テーブルの `datetime('now')` 形式（`2026-12-13 15:32:28`）の列は、互換のため移行しない。集計では UTC として読む。
 
@@ -21,7 +22,7 @@
 | `occurred_at` | 時刻（ISO・UTC） |
 | `cohort_no` | 期生（記録した時点の `trial_batches.cohort_no`） |
 | `batch_id` | クラス |
-| `student_ref` | 生徒ID。クラス全体の出来事と、誰か分からない失敗では NULL |
+| `student_ref` | 生徒ID。クラス全体の出来事では NULL |
 | `session` | 記録した時点のセッション（0=開校前, 1〜3, 4=完了） |
 | `event` | 種別（下表） |
 | `outcome` | `ok` か理由コード |
@@ -31,6 +32,10 @@
 ### `trial_reads`（閲覧。毎回の行は作らない）
 
 生徒 × クラス × セッション × 画面ごとに、`first_at`・`last_at`・`count` を持つ。画面は `me`（`GET /api/trial/me`）と `contact_book`。
+
+### `trial_reject_counts`（生徒が分からない失敗の件数）
+
+トークンなし・トークンの不一致・存在しないパスへのリクエストは、誰のものか分からない。日（UTC）× ルート × 理由コードごとの `count` だけを持つ。期生には結びつかない。
 
 ## イベント種別
 
@@ -45,7 +50,7 @@
 | `attended` | 出席宣言 | あり | `first` / `repeat` |
 | `submitted` | 提出 | あり | `draft` / `final` |
 | `scrub_applied` | 提出がスクラブで書き換わった | あり | 書き換わった項目名（例：`body,reason`）。値は記録しない |
-| `api_rejected` | 体験入学 API が 4xx/5xx を返した | 分かる場合だけ | `METHOD パス`（例：`POST /api/trial/submissions`）。outcome が理由コード |
+| `api_rejected` | 生徒が分かるリクエストに、体験入学 API が 4xx/5xx を返した | あり | ルート名（例：`POST /api/trial/submissions`）。outcome が理由コード |
 | `webhook_registered` / `webhook_removed` | 通知先の登録・解除 | あり | — |
 | `webhook_sent` | 通知を1件送った | 受け取った生徒 | 通知の種類（`batch_ready` / `session_advanced` / `trial_completed`）。outcome は `ok` / `http_<status>` / `redirect` / `timeout` / `network_error` / `invalid_url` |
 | `exported` | 学びのアーカイブの書き出し | あり | `md` / `json` |
@@ -81,6 +86,7 @@
 | `invalid_format` | 書き出しの format が不正 |
 | `delete_confirm_required` | 退学・全削除に確認の指定がない |
 | `invalid_expires_at` / `invite_not_found` | 運営 API：招待コードの期限の形式 / 失効対象がない |
+| `internal_error` | 処理中の例外（500）。中身は応答に出さず、Workers のログに出す |
 
 ## 振り返りの指標とクエリの例
 
@@ -95,9 +101,12 @@ WHERE event IN ('applied','verified','enrolled','student_deleted') GROUP BY 1, 2
 SELECT cohort_no, session, attr, occurred_at FROM trial_events
 WHERE event IN ('session_started','batch_completed') ORDER BY cohort_no, id;
 
--- つまずき：画面 × 理由
-SELECT cohort_no, attr, outcome, COUNT(*) FROM trial_events
+-- つまずき：画面 × 理由。定期確認で同じ失敗が繰り返し出るので、行数ではなく生徒の数で数える
+SELECT cohort_no, attr, outcome, COUNT(DISTINCT student_ref) AS students, COUNT(*) AS times FROM trial_events
 WHERE event='api_rejected' GROUP BY 1, 2, 3 ORDER BY 4 DESC;
+
+-- 生徒が分からない失敗（日ごと）
+SELECT day, route, outcome, count FROM trial_reject_counts ORDER BY day DESC, count DESC;
 
 -- 通知の成功率
 SELECT cohort_no, outcome, COUNT(*) FROM trial_events WHERE event='webhook_sent' GROUP BY 1, 2;

@@ -101,24 +101,58 @@ export async function recordRead(env, { batchId, studentId, session, resource })
   }
 }
 
-/** 体験入学 API の失敗（4xx/5xx）を記録する。index.js のルーターから呼ぶ */
+// 記録に残すルート名。パスは外から自由に決められるので、そのままは保存しない
+// （長い文字列や、パスに紛れたトークンが記録に残るのを防ぐ）。
+const TRIAL_ROUTES = new Set([
+  "POST /api/trial/apply",
+  "GET /api/trial/enrollment",
+  "POST /api/trial/verify",
+  "POST /api/trial/confirm",
+  "GET /api/trial/me",
+  "DELETE /api/trial/me",
+  "POST /api/trial/attendance",
+  "POST /api/trial/submissions",
+  "GET /api/trial/contact-book",
+  "GET /api/trial/export",
+  "PUT /api/trial/webhook",
+  "DELETE /api/trial/webhook",
+]);
+export function routeName(method, pathname) {
+  const name = `${method} ${pathname}`;
+  return TRIAL_ROUTES.has(name) ? name : "other";
+}
+
+/**
+ * 体験入学 API の失敗（4xx/5xx）を記録する。index.js のルーターから呼ぶ。
+ * - 生徒が分かる失敗：trial_events に1件ずつ（どのセッションでつまずいたかを見るため）
+ * - 生徒が分からない失敗（トークンなし・不一致・存在しないパス）：行を作らず、
+ *   日 × ルート × 理由の件数だけを trial_reject_counts に足す。
+ *   認証のないリクエストで記録が際限なく増えないようにするため。
+ */
 export async function recordRejection(env, request, response) {
   if (!env?.DB || response.status < 400) return;
   let code = `http_${response.status}`;
   try {
     const body = await response.clone().json();
-    if (body?.code) code = body.code;
+    if (typeof body?.code === "string" && /^[a-z0-9_]{1,40}$/.test(body.code)) code = body.code;
   } catch {}
   const me = getTrialContext(request);
-  const path = new URL(request.url).pathname;
-  await recordEvent(env, {
-    batchId: me?.batch_id ?? null,
-    studentId: me?.student_id ?? null,
-    session: me ? undefined : null,
-    event: "api_rejected",
-    outcome: code,
-    attr: `${request.method} ${path}`,
-  });
+  const route = routeName(request.method, new URL(request.url).pathname);
+  if (me) {
+    await recordEvent(env, {
+      batchId: me.batch_id, studentId: me.student_id,
+      event: "api_rejected", outcome: code, attr: route,
+    });
+    return;
+  }
+  try {
+    await env.DB.prepare(
+      `INSERT INTO trial_reject_counts (day, route, outcome, count) VALUES (?1, ?2, ?3, 1)
+       ON CONFLICT(day, route, outcome) DO UPDATE SET count = count + 1`
+    ).bind(new Date().toISOString().slice(0, 10), route, code).run();
+  } catch (e) {
+    console.error("trial_reject_counts の記録に失敗", String(e));
+  }
 }
 
 /** スクラブで書き換わった項目名（値は記録しない） */

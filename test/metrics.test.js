@@ -106,8 +106,7 @@ test("1期生の一巡で、振り返りの指標がイベントから計算で�
   // 期生・版・時刻の書式
   const all = await rows(env, "SELECT * FROM trial_events");
   assert.ok(all.length > 0);
-  // 誰か分からない失敗（誤ったトークン）だけは期生が分からない
-  assert.ok(all.every((e) => e.cohort_no === 1 || (e.event === "api_rejected" && e.batch_id === null)), "クラスが分かる記録は1期生として残る");
+  assert.ok(all.every((e) => e.cohort_no === 1), "すべて1期生として記録される");
   assert.ok(all.every((e) => e.app_version === VERSION), "版が記録される");
   assert.ok(all.every((e) => /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(e.occurred_at)), "時刻は ISO（UTC）");
 
@@ -129,13 +128,15 @@ test("1期生の一巡で、振り返りの指標がイベントから計算で�
     assert.equal(await count("event='submitted' AND attr='final' AND session=?1", s), 4);
   }
 
-  // つまずき：画面×理由。生徒とセッションが分かるものは紐づく
+  // つまずき：画面×理由。生徒が分かる失敗は、生徒とセッションつきで1件ずつ残る
   const rej = await rows(env, "SELECT outcome, attr, session, student_ref FROM trial_events WHERE event='api_rejected' ORDER BY id");
-  assert.deepEqual(rej.map((r) => r.outcome), ["attendance_required", "letter_missing", "token_invalid"]);
+  assert.deepEqual(rej.map((r) => r.outcome), ["attendance_required", "letter_missing"]);
   assert.equal(rej[0].attr, "POST /api/trial/submissions");
   assert.equal(rej[0].session, 1);
   assert.equal(rej[0].student_ref, ss[0].id);
-  assert.equal(rej[2].student_ref, null, "誰か分からない失敗は生徒に紐づけない");
+  // 生徒が分からない失敗（誤ったトークン）は行にせず、日ごとの件数にまとめる
+  const counts = await rows(env, "SELECT route, outcome, count FROM trial_reject_counts");
+  assert.deepEqual(counts.map((r) => ({ ...r })), [{ route: "GET /api/trial/me", outcome: "token_invalid", count: 1 }]);
 
   // 通知：送信のたびに結果が残る（登録は開校後なので、進行2回・完了1回 = 3回 × 2人）
   assert.equal(await count("event='webhook_sent' AND outcome='ok'"), 3);
@@ -173,4 +174,47 @@ test("計測の記録に失敗しても、本処理は止まらない", async ()
   const r = await call(env, "POST", "/api/trial/apply", { body: {} });
   assert.equal(r.status, 201);
   assert.equal((await call(env, "GET", "/api/trial/me", { token: "wrong" })).status, 401);
+});
+
+test("認証のない失敗は行を増やさず、パスの文字列も保存しない", async () => {
+  const env = makeEnv();
+  const before = (await rows(env, "SELECT COUNT(*) AS c FROM trial_events"))[0].c;
+  for (let i = 0; i < 50; i++) {
+    await call(env, "GET", `/api/trial/${"x".repeat(500)}${i}`);
+    await call(env, "GET", "/api/trial/me", { token: `wrong-${i}` });
+  }
+  await call(env, "GET", "/api/trial/me/mg_trial_SECRET_IN_PATH");
+  await call(env, "POST", "/api/trial/attendance");
+  await settle();
+  assert.equal((await rows(env, "SELECT COUNT(*) AS c FROM trial_events"))[0].c, before, "trial_events は増えない");
+  const counts = (await rows(env, "SELECT route, outcome, count FROM trial_reject_counts ORDER BY route, outcome")).map((r) => ({ ...r }));
+  assert.deepEqual(counts, [
+    { route: "GET /api/trial/me", outcome: "token_invalid", count: 50 },
+    { route: "POST /api/trial/attendance", outcome: "token_missing", count: 1 },
+    { route: "other", outcome: "http_404", count: 51 },
+  ]);
+  assert.ok(!JSON.stringify(counts).includes("SECRET"), "パスに紛れた文字列は残らない");
+});
+
+test("処理中の例外は 500（internal_error）で返り、生徒が分かれば記録に残る", async () => {
+  const env = makeEnv();
+  const s = await apply(env);
+  // 書き出しの監査ログの書き込みだけ失敗させる
+  const db = env.DB;
+  env.DB = new Proxy(db, {
+    get(target, prop) {
+      if (prop !== "prepare") return Reflect.get(target, prop);
+      return (sql) => {
+        if (sql.includes("'trial_export'")) throw new Error("D1_ERROR: boom secret-detail");
+        return target.prepare(sql);
+      };
+    },
+  });
+  const r = await call(env, "GET", "/api/trial/export", { token: s.token });
+  await settle();
+  assert.equal(r.status, 500);
+  assert.equal(r.json.code, "internal_error");
+  assert.ok(!JSON.stringify(r.json).includes("boom"), "例外の中身は応答に出さない");
+  const rej = await rows(env, "SELECT outcome, attr, student_ref FROM trial_events WHERE event='api_rejected'");
+  assert.deepEqual(rej.map((x) => ({ ...x })), [{ outcome: "internal_error", attr: "GET /api/trial/export", student_ref: s.id }]);
 });
