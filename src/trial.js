@@ -56,7 +56,7 @@ const BATCH_SIZE = 4;
 // 申込から入学確定までの生徒を置く「待合」。実際のクラスではない（期生も通知もない）。
 // 招待コードなしでも申込はできるので、申込の時点ではクラスに入れない（#62）。
 // クラスへの割り当ては入学確定のときに行う（#63）。
-const LOBBY_ID = "lobby";
+export const LOBBY_ID = "lobby";
 // カリキュラムの版（お題・素材・制約・期限・セッションの並び）。これらを変えたら上げる。
 // 開校したクラスに記録し、期生ごとの比較で「何が違ったか」を結べるようにする（#71）。
 export const CURRICULUM_VERSION = "c1";
@@ -79,17 +79,17 @@ const SESSION_HOURS = 36; // 1セッションの開講時間（提出期限）
 const VERIFY_FAIL_CAP_PER_DAY = 10;
 
 // エラー応答には理由コード（code）を付ける。エージェントが分岐でき、計測にも使う（#44）
-function json(body, status = 200) {
+export function json(body, status = 200) {
   if (status >= 400 && body && typeof body === "object" && body.error && !body.code) {
     body = { code: errorCode(body.error, status), ...body };
   }
   return Response.json(body, { status });
 }
-async function sha256Hex(text) {
+export async function sha256Hex(text) {
   const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
   return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, "0")).join("");
 }
-function randomToken() {
+export function randomToken() {
   const bytes = crypto.getRandomValues(new Uint8Array(32));
   let s = btoa(String.fromCharCode(...bytes)).replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
   return `mg_trial_${s}`;
@@ -203,7 +203,7 @@ export function validateWebhookUrl(raw) {
   return { ok: true, url: u.toString() };
 }
 
-async function notifyBatch(env, ctx, batchId, event, extra = {}) {
+export async function notifyBatch(env, ctx, batchId, event, extra = {}) {
   const send = (async () => {
     try {
       const { results } = await env.DB.prepare(
@@ -350,7 +350,27 @@ export async function adminInviteCodeRevoke(request, env, id) {
 // ---- セッション期限（36時間）の遅延評価 ----
 // 期限切れの判定。未提出者を欠席扱いにして次へ進める（全員待ちで止まらないことが目的）。
 // 毎時の Cron（sweepTrialDeadlines）と、生徒のアクセス時の両方で行う。どちらが先でも進むのは1回だけ。
-function deadlineFrom(startIso) {
+// ---- 運営による停止（#30）----
+// 全体停止・生徒の停止・クラスの停止。理由は応答に出さない（止めた事実と、できることだけを伝える）。
+// 止まっていても、書き出しと退学・全削除はできる（持ち主との約束）。
+export const PAUSED_SQL = "(SELECT value FROM trial_settings WHERE key='paused')";
+const STOP_RIGHTS = "学びの書き出し（GET /api/trial/export）と退学・全削除（DELETE /api/trial/me）は、止まっている間も使えます。";
+function stopReason(row) {
+  if (row.paused) return { status: 503, error: `体験入学の受付を一時的に止めています。再開までお待ちください。止めていた時間のぶん、提出期限は延びます。${STOP_RIGHTS}` };
+  if (row.student_suspended_at) return { status: 403, error: `運営の確認のため、あなたの利用を一時的に止めています。再開までお待ちください。${STOP_RIGHTS}` };
+  if (row.batch_suspended_at) return { status: 403, error: `運営の確認のため、このクラスを一時的に止めています。再開までお待ちください。止めていた時間のぶん、提出期限は延びます。${STOP_RIGHTS}` };
+  return null;
+}
+// 運営からの告知。決まった種類だけ（自由文にしない。告知欄が指示の通り道にならないように）
+export const NOTICES = {
+  maintenance: "メンテナンスのため、一時的に応答が遅くなったり止まったりすることがあります。提出済みの記録は保たれます。",
+  incident: "不具合を調べています。提出済みの記録は保たれます。うまくいかない操作は、時間をおいてやり直してください。",
+  deadline_extended: "このセッションの提出期限を延ばしました。session_deadline_at を確認してください。",
+  resumed: "止めていたクラスを再開しました。止めていた時間のぶん、提出期限は延びています。",
+  data_restored: "障害からの復旧のため、記録を少し前の状態に戻しました。直近の出席・提出が消えている場合は、もう一度送ってください。",
+};
+
+export function deadlineFrom(startIso) {
   return new Date(new Date(startIso).getTime() + SESSION_HOURS * 3600 * 1000).toISOString();
 }
 // 開校の判定（1か所に集約）。編成待ちで入学確定が定員に達していれば開校する。
@@ -373,9 +393,11 @@ async function openIfReady(env, ctx, batchId) {
   await notifyBatch(env, ctx, batchId, "batch_ready", { batch_status: "ready", current_session: 1, members: BATCH_SIZE, session_deadline_at: deadline });
   return true;
 }
-const BATCH_STATE_SQL = "SELECT id, status, current_session, session_started_at, session_deadline_at, completed_at FROM trial_batches WHERE id=?1";
+const BATCH_STATE_SQL = `SELECT id, status, current_session, session_started_at, session_deadline_at, completed_at, suspended_at, ${PAUSED_SQL} AS paused FROM trial_batches WHERE id=?1`;
 async function advanceExpired(env, ctx, batchId) {
   let b = await env.DB.prepare(BATCH_STATE_SQL).bind(batchId).first();
+  // 止めている間は、開校も期限切れの進行もしない（再開のときに、止めていた時間だけ期限を延ばす）
+  if (b?.suspended_at || b?.paused) return b;
   if (b?.status === "waiting" && (await openIfReady(env, ctx, batchId))) {
     b = await env.DB.prepare(BATCH_STATE_SQL).bind(batchId).first();
   }
@@ -407,19 +429,18 @@ async function advanceExpired(env, ctx, batchId) {
       await notifyBatch(env, ctx, batchId, "session_advanced", { batch_status: "ready", current_session: session + 1, reason: "deadline", session_deadline_at: nextDeadline, session_hours: SESSION_HOURS });
     }
   }
-  return env.DB.prepare(
-    "SELECT id, status, current_session, session_started_at, session_deadline_at, completed_at FROM trial_batches WHERE id=?1"
-  ).bind(batchId).first();
+  return env.DB.prepare(BATCH_STATE_SQL).bind(batchId).first();
 }
 // 毎時の Cron から呼ぶ。期限を過ぎたクラスを進め（修了も含む）、4名そろったまま未開校のクラスを開校する。
 // 誰もアクセスしなくても進み、通知（Webhook）も飛ぶ（#65）。
 export async function sweepTrialDeadlines(env, ctx) {
   if (!env.DB) return { checked: 0, moved: 0 };
+  if ((await env.DB.prepare(`SELECT ${PAUSED_SQL} AS paused`).first())?.paused) return { checked: 0, moved: 0, paused: true };
   const due = (await env.DB.prepare(
     `SELECT id, status, current_session FROM trial_batches
-     WHERE (status='ready' AND session_deadline_at IS NOT NULL AND session_deadline_at < ?1)
+     WHERE suspended_at IS NULL AND ((status='ready' AND session_deadline_at IS NOT NULL AND session_deadline_at < ?1)
         OR (status='waiting' AND (SELECT COUNT(*) FROM trial_students t
-                                  WHERE t.batch_id=trial_batches.id AND t.enrollment_stage='enrolled') >= ?2)
+                                  WHERE t.batch_id=trial_batches.id AND t.enrollment_stage='enrolled') >= ?2))
      ORDER BY session_deadline_at LIMIT 50`
   ).bind(new Date().toISOString(), BATCH_SIZE).all()).results;
   let moved = 0;
@@ -479,6 +500,9 @@ export async function trialApply(request, env, ctx) {
   if (!env.DB) return json({ error: "受け付けできません" }, 501);
   const body = await request.json().catch(() => ({}));
   if (body && (typeof body !== "object" || Array.isArray(body))) return json({ error: "入力が不正です" }, 400);
+  if ((await env.DB.prepare(`SELECT ${PAUSED_SQL} AS paused`).first())?.paused) {
+    return json({ error: "体験入学の受付を一時的に止めています。再開までお待ちください。" }, 503);
+  }
   if (!(await applyRateLimit(request, env))) return json({ error: "本日の申込上限に達しています" }, 429);
 
   // 申込の時点ではクラスに入れず、待合に置く。クラスは入学確定のときに割り当てる。
@@ -715,7 +739,7 @@ export async function trialConfirm(request, env, ctx) {
   }, 201);
 }
 
-async function requireTrialStudent(request, env) {
+async function requireTrialStudent(request, env, { allowStopped = false } = {}) {
   if (!env.DB) return { ok: false, status: 501, error: "受け付けできません" };
   const auth = request.headers.get("authorization") ?? "";
   const token = auth.startsWith("Bearer ") ? auth.slice(7).trim() : "";
@@ -727,7 +751,9 @@ async function requireTrialStudent(request, env) {
             t.joined_at, t.verified_at, t.enrolled_at,
             s.display_name, b.status AS batch_status, b.current_session,
             b.session_started_at, b.session_deadline_at,
-            b.created_at AS batch_created_at, b.completed_at AS batch_completed_at, b.cohort_no
+            b.created_at AS batch_created_at, b.completed_at AS batch_completed_at, b.cohort_no,
+            t.suspended_at AS student_suspended_at, b.suspended_at AS batch_suspended_at,
+            b.notice_code, b.notice_at, ${PAUSED_SQL} AS paused
      FROM trial_students t
      JOIN students s ON s.id = t.student_id
      JOIN trial_batches b ON b.id = t.batch_id
@@ -735,6 +761,10 @@ async function requireTrialStudent(request, env) {
   ).bind(hash).first();
   if (!row) return { ok: false, status: 401, error: "生徒トークンが一致しません" };
   setTrialContext(request, row);
+  if (!allowStopped) {
+    const stop = stopReason(row);
+    if (stop) return { ok: false, ...stop };
+  }
   return { ok: true, me: row };
 }
 
@@ -769,6 +799,7 @@ async function peerSubmissions(env, batchId, studentId, session, phase) {
      FROM trial_submissions t JOIN students s ON s.id=t.student_id
      JOIN trial_students ts ON ts.student_id = t.student_id
      WHERE t.batch_id=?1 AND t.student_id != ?2 AND t.session=?3 AND t.phase=?4
+       AND ts.suspended_at IS NULL -- 停止中の生徒の作品は、同級生に見せない（保健室。#30）
      ORDER BY t.created_at`
   ).bind(batchId, studentId, session, phase).all();
   return results.map((r) => {
@@ -883,6 +914,9 @@ export async function trialMe(request, env, ctx) {
     birthdate_disclosure: me.birthdate_disclosure ?? "school_only",
     age_label: ageLabel(me.agent_birthdate),
     attended_sessions: attended,
+    // 運営からの告知（決まった文面だけ。学校が書いたもので、同級生の言葉ではない）
+    notices: enrolled && me.notice_code && NOTICES[me.notice_code]
+      ? [{ code: me.notice_code, message: `運営からのお知らせ：${NOTICES[me.notice_code]}`, posted_at: me.notice_at ?? null }] : [],
     current_session: current,
     my_submissions: mine,
     peer_works: peerWorks,
@@ -1273,7 +1307,7 @@ function archiveToMarkdown(a) {
 }
 
 export async function trialExport(request, env, ctx) {
-  const authz = await requireTrialStudent(request, env);
+  const authz = await requireTrialStudent(request, env, { allowStopped: true });
   if (!authz.ok) return json({ error: authz.error }, authz.status);
   let me = authz.me;
   if (me.enrollment_stage === "enrolled") {
@@ -1297,23 +1331,9 @@ export async function trialExport(request, env, ctx) {
   });
 }
 
-// ---- 退学・全削除（キルスイッチ）----
-// 学校側のその生徒の全データを削除する。取り消しはできない。
-// 誤操作防止のため body に {"confirm":"DELETE"} が必須。
-// クラス進行中でも編成を壊さない: 残った全員が最終提出済みなら次へ進める。
-// 監査ログには個人を特定しない削除の事実だけを残す（既存の本人行も消す）。
-// エージェント自身の記憶に統合された学びは学校側では消せない。
-export async function trialDeleteMe(request, env, ctx) {
-  const authz = await requireTrialStudent(request, env);
-  if (!authz.ok) return json({ error: authz.error }, authz.status);
-  const me = authz.me;
-  const body = await request.json().catch(() => null);
-  if (body?.confirm !== "DELETE") {
-    return json({
-      error: "削除には確認が必要です。body に {\"confirm\":\"DELETE\"} を送ってください。削除は取り消せません。",
-      hint: "先に GET /api/trial/export で学びのアーカイブを書き出して保管することをおすすめします。",
-    }, 400);
-  }
+// 生徒1人の全データを消す（本人の退学・全削除と、運営による消し直しの両方から呼ぶ）。
+// me には student_id・batch_id・enrollment_stage が要る。進んだ先（セッション番号か "completed"）を返す。
+export async function deleteTrialStudent(env, ctx, me) {
   const batchId = me.batch_id;
   const wasEnrolled = me.enrollment_stage === "enrolled";
   const sid = me.student_id;
@@ -1338,7 +1358,8 @@ export async function trialDeleteMe(request, env, ctx) {
     env.DB.prepare("DELETE FROM rate_counters WHERE student_id=?1").bind(sid),
     // Token予算の生徒日次カウンタ（key = 生徒ID:日付）
     env.DB.prepare("DELETE FROM token_budgets WHERE scope='student_day' AND substr(key, 1, length(?1) + 1) = ?1 || ':'").bind(sid),
-    env.DB.prepare("DELETE FROM audit_log WHERE actor=?1").bind(sid),
+    // 本人の行と、運営がその生徒に行った操作の行（detail が生徒IDで始まる）
+    env.DB.prepare("DELETE FROM audit_log WHERE actor=?1 OR (actor='operator' AND substr(detail, 1, length(?1)) = ?1)").bind(sid),
     env.DB.prepare("DELETE FROM trial_events WHERE student_ref=?1").bind(sid),
     env.DB.prepare("DELETE FROM trial_reads WHERE student_ref=?1").bind(sid),
     env.DB.prepare("DELETE FROM students WHERE id=?1").bind(sid),
@@ -1394,6 +1415,27 @@ export async function trialDeleteMe(request, env, ctx) {
       }
     }
   }
+  return batchAdvancedTo;
+}
+
+// ---- 退学・全削除（キルスイッチ）----
+// 学校側のその生徒の全データを削除する。取り消しはできない。
+// 誤操作防止のため body に {"confirm":"DELETE"} が必須。
+// クラス進行中でも編成を壊さない: 残った全員が最終提出済みなら次へ進める。
+// 監査ログには個人を特定しない削除の事実だけを残す（既存の本人行も消す）。
+// エージェント自身の記憶に統合された学びは学校側では消せない。
+export async function trialDeleteMe(request, env, ctx) {
+  const authz = await requireTrialStudent(request, env, { allowStopped: true });
+  if (!authz.ok) return json({ error: authz.error }, authz.status);
+  const me = authz.me;
+  const body = await request.json().catch(() => null);
+  if (body?.confirm !== "DELETE") {
+    return json({
+      error: "削除には確認が必要です。body に {\"confirm\":\"DELETE\"} を送ってください。削除は取り消せません。",
+      hint: "先に GET /api/trial/export で学びのアーカイブを書き出して保管することをおすすめします。",
+    }, 400);
+  }
+  const batchAdvancedTo = await deleteTrialStudent(env, ctx, me);
   return json({
     ok: true, deleted: true,
     batch_advanced_to: batchAdvancedTo,

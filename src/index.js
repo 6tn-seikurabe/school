@@ -5,6 +5,7 @@ import { BUDGET, estimateTokens, chargeBudget, usedBudget } from "./budget.js";
 import { planSchoolDay, consumeQueue, classOf } from "./batch.js";
 import { recordRejection } from "./metrics.js";
 import { trialApply, trialEnrollment, trialVerify, trialConfirm, trialMe, trialAttendance, trialSubmission, trialContactBook, trialExport, trialDeleteMe, trialWebhookPut, trialWebhookDelete, sweepTrialDeadlines, purgeRateCounters, adminInviteCodeCreate, adminInviteCodeRevoke } from "./trial.js";
+import { adminTrial, health } from "./ops.js";
 
 // ミューズ学園 Worker
 // - /api/* : API（状態は D1: env.DB）
@@ -160,7 +161,7 @@ async function handle(request, env, ctx) {
     const url = new URL(request.url);
 
     if (url.pathname === "/api/health") {
-      return Response.json({ ok: true, service: "muse-gakuen" });
+      return health(env);
     }
     if (url.pathname === "/api/students" && request.method === "GET") {
       if (!(await requireEnroll(request, env))) return Response.json({ error: "認証が必要です" }, { status: 403 });
@@ -316,6 +317,11 @@ async function handle(request, env, ctx) {
     if (revokeMatch && request.method === "POST") {
       if (!(await requireEnroll(request, env))) return Response.json({ error: "認証が必要です" }, { status: 403 });
       return adminInviteCodeRevoke(request, env, decodeURIComponent(revokeMatch[1]));
+    }
+    // 運営用: 停止・再開、トークン再発行、期限の延長、告知、1日1回の確認（x-enroll-secret 必須。src/ops.js）
+    if (url.pathname.startsWith("/api/admin/trial/")) {
+      if (!(await requireEnroll(request, env))) return Response.json({ error: "認証が必要です" }, { status: 403 });
+      return adminTrial(request, env, ctx, url.pathname);
     }
     if (url.pathname === "/api/trial/webhook" && request.method === "PUT") return trialWebhookPut(request, env);
     if (url.pathname === "/api/trial/webhook" && request.method === "DELETE") return trialWebhookDelete(request, env);
