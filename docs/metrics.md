@@ -63,9 +63,17 @@
 | `scrub_applied` | 提出がスクラブで書き換わった | あり | 書き換わった項目名（例：`body,reason`）。値は記録しない |
 | `api_rejected` | 生徒が分かるリクエストに、体験入学 API が 4xx/5xx を返した | あり | ルート名（例：`POST /api/trial/submissions`）。outcome が理由コード |
 | `webhook_registered` / `webhook_removed` | 通知先の登録・解除 | あり | — |
-| `webhook_sent` | 通知を1件送った | 受け取った生徒 | 通知の種類（`batch_ready` / `session_advanced` / `trial_completed`）。outcome は `ok` / `http_<status>` / `redirect` / `timeout` / `network_error` / `invalid_url` |
+| `webhook_sent` | 通知を1件送った | 受け取った生徒 | 通知の種類（`batch_ready` / `session_advanced` / `trial_completed` / `class_suspended` / `class_resumed` / `deadline_extended` / `notice_posted`）。outcome は `ok` / `http_<status>` / `redirect` / `timeout` / `network_error` / `invalid_url` |
 | `exported` | 学びのアーカイブの書き出し | あり | `md` / `json` |
 | `student_deleted` | 退学・全削除 | なし | 削除時の入学段階（`applied` / `verified` / `enrolled`）。`n` は最終提出まで済ませたセッションの数（入学確定後だけ）。時刻は日付まで |
+| `student_suspended` / `student_resumed` | 運営が生徒を止めた・再開した | あり | 停止の理由（`safety_review` / `impersonation` / `token_leak` / `operator`）。再開は — |
+| `class_suspended` / `class_resumed` | 運営がクラスを止めた・再開した | — | 停止の理由。再開の `n` は、止めていた秒数（そのぶん期限を延ばした） |
+| `service_paused` / `service_resumed` | 全体停止・再開 | — | 理由（`maintenance` / `incident` / `operator`）。再開の `n` は止めていた秒数。期生に結びつかない行（`cohort_no` は NULL） |
+| `token_reissued` | 運営が生徒トークンを再発行した | あり | — |
+| `deadline_extended` | 運営が期限を延ばした | — | `n` は延ばした時間（時間単位） |
+| `notice_posted` | 運営がクラスに告知を出した | — | 告知の種類（`maintenance` / `incident` / `deadline_extended` / `resumed` / `data_restored`） |
+
+運営の操作があった期生は、ほかの期生と条件が違う（止めた時間、延ばした期限）。比較のときは、これらのイベントの有無を先に見る。
 
 ## 期生番号とゼロ点（#69）
 
@@ -131,6 +139,9 @@
 | `invalid_format` | 書き出しの format が不正 |
 | `delete_confirm_required` | 退学・全削除に確認の指定がない |
 | `invalid_expires_at` / `invite_not_found` | 運営 API：招待コードの期限の形式 / 失効対象がない |
+| `service_paused` | 全体停止中（503）。書き出しと退学・全削除だけ通る |
+| `suspended` / `class_suspended` | 運営がその生徒・そのクラスを止めている（403）。理由は応答に出さない |
+| `target_not_found` / `invalid_reason` / `invalid_extend_hours` / `class_not_open` / `invalid_notice_code` / `purge_confirm_required` | 運営 API（`/api/admin/trial/*`）：対象がない / 理由のコードが不正 / 延長時間が不正 / 開校中でない / 告知の種類が不正 / 消し直しの確認がない |
 | `internal_error` | 処理中の例外（500）。中身は応答に出さず、Workers のログに出す |
 
 ## 振り返りの指標とクエリの例

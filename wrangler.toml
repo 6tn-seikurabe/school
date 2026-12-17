@@ -34,3 +34,7 @@ max_retries = 3
 # 動いているバージョンIDを計測イベントに記録する（#44）
 [version_metadata]
 binding = "CF_VERSION_METADATA"
+
+# Workers のログを保存する（console.error の "unhandled"・記録の失敗・Cron の失敗を後から読めるように。#72）
+[observability]
+enabled = true

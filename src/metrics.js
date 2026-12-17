@@ -50,6 +50,15 @@ export const ERROR_CODES = [
   ["その通知先は登録できません", "webhook_url_invalid"],
   ["format は md", "invalid_format"],
   ["削除には確認が必要です", "delete_confirm_required"],
+  ["体験入学の受付を一時的に止めています", "service_paused"],
+  ["運営の確認のため、あなたの利用を", "suspended"],
+  ["運営の確認のため、このクラスを", "class_suspended"],
+  ["対象が見つかりません", "target_not_found"],
+  ["reason は", "invalid_reason"],
+  ["extend_hours は", "invalid_extend_hours"],
+  ["開校中のクラスだけ", "class_not_open"],
+  ["code は", "invalid_notice_code"],
+  ["消し直しには確認が必要です", "purge_confirm_required"],
 ];
 
 /** エラー文面から理由コードを返す。一覧にない文面は http_<status> */

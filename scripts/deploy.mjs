@@ -7,6 +7,7 @@
 // - Cron・D1バインディング・キュー・run_worker_first を維持する
 // - キューのコンシューマ登録はスクリプトとは別管理（初回は wrangler deploy か API で登録）
 import { createHash } from "node:crypto";
+import { execSync } from "node:child_process";
 import { readFileSync, readdirSync } from "node:fs";
 import { gzipSync } from "node:zlib";
 import { dirname, join } from "node:path";
@@ -20,9 +21,11 @@ function loadModule(p) {
     .replace(/^import .*;\n/gm, "")
     .replace(/^export (async function|function|const) /gm, "$1 ");
 }
-const bundle = ["src/scrub.js", "src/gon.js", "src/token.js", "src/schoolday.js", "src/budget.js", "src/batch.js", "src/metrics.js", "src/trial.js", "src/index.js"]
+const bundle = ["src/scrub.js", "src/gon.js", "src/token.js", "src/schoolday.js", "src/budget.js", "src/batch.js", "src/metrics.js", "src/trial.js", "src/ops.js", "src/index.js"]
   .map(loadModule).join("\n");
 new Function(bundle.replace("export default", "return")); // 構文チェック
+// 動いているコードのコミット（計測の版と /api/health に出る。npm run deploy と同じ値）
+const gitCommit = execSync("git rev-parse --short=12 HEAD", { cwd: root, encoding: "utf8" }).trim();
 
 const manifest = {};
 for (const name of readdirSync(join(root, "public")).sort()) {
@@ -90,7 +93,9 @@ async () => {
       // 登校バッチのキュー（なくても batch.js はその場で順に処理するので止まらない）
       { type: "queue", name: "SCHOOL_QUEUE", queue_name: "muse-gakuen-school-day" },
       { type: "version_metadata", name: "CF_VERSION_METADATA" },
+      { type: "plain_text", name: "GIT_COMMIT", text: ${JSON.stringify(gitCommit)} },
     ],
+    observability: { enabled: true },
     keep_bindings: ["secret_text"],
     assets: { jwt: ${JSON.stringify(completionJwt)}, config: { run_worker_first: true } },
   };
