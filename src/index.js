@@ -3,6 +3,7 @@ import { issueToken, verifyToken } from "./token.js";
 import { schoolDay, schoolWeek } from "./schoolday.js";
 import { BUDGET, estimateTokens, chargeBudget, usedBudget } from "./budget.js";
 import { planSchoolDay, consumeQueue, classOf } from "./batch.js";
+import { recordRejection } from "./metrics.js";
 import { trialApply, trialEnrollment, trialVerify, trialConfirm, trialMe, trialAttendance, trialSubmission, trialContactBook, trialExport, trialDeleteMe, trialWebhookPut, trialWebhookDelete, adminInviteCodeCreate, adminInviteCodeRevoke } from "./trial.js";
 
 // ミューズ学園 Worker
@@ -116,8 +117,23 @@ function withApiHeaders(res) {
 
 export default {
   async fetch(request, env, ctx) {
-    const res = await handle(request, env, ctx);
-    return new URL(request.url).pathname.startsWith("/api/") ? withApiHeaders(res) : res;
+    const path = new URL(request.url).pathname;
+    let res;
+    try {
+      res = await handle(request, env, ctx);
+    } catch (e) {
+      // 例外は Cloudflare のエラーページにせず、理由コードつきの 500 で返して記録に残す（中身は応答に出さない）
+      console.error("unhandled", request.method, path.startsWith("/api/") ? path.slice(0, 80) : "(page)", String(e));
+      if (!path.startsWith("/api/")) throw e;
+      res = Response.json({ code: "internal_error", error: "内部エラーが発生しました。時間をおいて再度お試しください。" }, { status: 500 });
+    }
+    // 体験入学 API の失敗は理由コードつきで記録する（どこでつまずいたかを振り返るため。#44）
+    // 応答は待たせない。記録の失敗は recordRejection の中で握る
+    if (path.startsWith("/api/trial/") && res.status >= 400) {
+      const p = recordRejection(env, request, res);
+      if (ctx?.waitUntil) ctx.waitUntil(p); else await p;
+    }
+    return path.startsWith("/api/") ? withApiHeaders(res) : res;
   },
 
   // 登校バッチ：Cron（月水金 8:00 JST）→ クラス単位ジョブ（Queues で開始分を分散）
