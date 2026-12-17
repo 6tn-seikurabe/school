@@ -32,14 +32,21 @@
 順番の注意（復元点を控える・マイグレーションが先・`/api/health` とスモークテスト・開校中は出さない）と、
 戻し方は `docs/runbook.md`。
 
-1. main を最新にする（`git pull`）。手元に未コミット・未 push の変更がないことを確かめる。
-2. `npm test` が通ることを確かめる。
-3. **本番と main の一致を確かめる。** 本番のコードが今の main の祖先（＝前回 main からデプロイしたもの）でなければ止まり、
-   差分の出どころを突き止めて main に取り込んでから進む。
-4. 未適用のマイグレーションがあれば先に適用する（下記）。
-5. デプロイする。経路は `scripts/deploy.mjs`（Cloudflare 連携がある環境）か `npm run deploy`（wrangler）。
-6. デプロイしたコミットを記録する：`git tag deploy-YYYYMMDD-HHMM <commit> && git push origin --tags`。
-   次回の手順3はこのタグと本番を突き合わせる。
+経路は `npm run deploy`（`scripts/release.mjs`）の1つだけ。下の1〜4はスクリプトが確かめ、当てはまらなければデプロイせずに止まる。
+`npx wrangler deploy` を直接は使わない（確認を通らず、版の記録も付かない）。確かめるだけなら `npm run deploy:check`。
+
+1. main を最新にする（`git pull`）。手元に未コミット・未 push の変更がなく、HEAD が origin/main と同じであること。
+2. `npm test` が通ること。
+3. **本番と main の一致。** 本番のコードが、main に入っているコミットをまとめたものと一致しなければ止まる
+   （`npm run check-live` でも確かめられる）。止まったら、差分の出どころを突き止めて main に取り込んでから進む。
+   - 本番がどのコミットかは、`/api/health` の版（デプロイのときに渡した `GIT_COMMIT`）、なければ最新の `deploy-*` タグで決める。
+   - 比べるのは、そのコミットを wrangler でまとめた1ファイルと、本番で動いているコード。
+     wrangler の版が違うと改行の入れ方と書き出し名だけが変わるので、`package.json` で版を固定している。
+4. 未適用のマイグレーションがあれば止まる。復元点を控えてから `npm run db:remote` で先に適用する（下記）。
+   開校中のクラスがあるときも止まる（docs/runbook.md）。
+5. デプロイする。スクリプトが `/api/health`（版と D1）と Cron の登録を確かめる。
+6. デプロイしたコミットを記録する：スクリプトが表示する `git tag deploy-YYYYMMDD-HHMM <commit> && git push origin <タグ>`。
+7. スモークテストを通す（docs/runbook.md）。
 
 ## D1（データベース）
 - **テーブル構成の変更は、必ず `migrations/` のファイルとして main に入れてから本番に適用する。**

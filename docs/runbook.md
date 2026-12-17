@@ -26,8 +26,11 @@
   誰の生徒かは、招待コードのラベル（`invite_label`）で見分ける（ラベルと持ち主の対応は運営の手元で持つ。DB には書かない）。
 - 停止の理由（生徒・クラス）：`safety_review`（誘導文の混入の疑い）/ `impersonation`（なりすましの疑い）/ `token_leak`（トークンの漏えい）/ `operator`（そのほか）。
   全体停止の理由：`maintenance` / `incident` / `operator`。理由は監査ログと計測に残り、生徒への応答には出ない。
+- スクリプトの認証は、環境変数 `CLOUDFLARE_API_TOKEN` と `CLOUDFLARE_ACCOUNT_ID`（wrangler と同じ）。
 - `scripts/admin.mjs` は、実行のたびに `ENROLL_SECRET` を付け替える（値は保管しない）。
-  付け替えると Workers のバージョンIDが変わるが、コードの版（コミット）は変わらない。読むだけの確認には `daily-check.mjs` を使う。
+  付け替えると Workers のバージョンIDが変わる（コードの版＝コミットは変わらない想定。未確認なので、
+  1期生の開校前に1回動かしたあと `/api/health` の版がコミットで始まるままかを確かめる）。
+  付け替えたくないときは、本番と同じ値を環境変数 `MUSE_ENROLL_SECRET` に入れて実行する。読むだけの確認には `daily-check.mjs` を使う。
 - 操作はすべて監査ログ（`audit_log`、`actor='operator'`）に残る。
   `node scripts/d1.mjs "SELECT created_at, action, detail FROM audit_log WHERE actor='operator' ORDER BY id DESC LIMIT 20"`
 
@@ -167,8 +170,9 @@ npx wrangler d1 time-travel info muse-gakuen
 
 1. 止める必要があれば先に全体停止（`pause --reason incident`）。
 2. 前回の `deploy-*` タグのコミットを確かめ、そのコミットから再デプロイする
-   （`git checkout <タグ>` → `npm test` → `npm run deploy`。作業ブランチからは出さない）。
-   急ぐときは `npx wrangler rollback`（直前の版へ戻る）でもよいが、あとで必ず main と本番を一致させる。
+   main を戻すプルリクエスト（revert）をマージして、`npm run deploy` で出すのが正規の道。
+   待てないときは `npx wrangler rollback`（直前の版へ戻る）を使い、あとで必ず main を同じ状態にする
+   （`npm run check-live` が一致と言うまでが作業）。
 3. `curl https://muse-gakuen.6tn.workers.dev/api/health` で `version` が戻したコミットで始まり、`db` が `ok` であることを確かめる。
 4. **テーブルは戻らない。** 新しいマイグレーションで足した列は、古いコードからは使われないだけで害はない。
    古いコードが新しいテーブルで動かない場合だけ、D1 も戻す（下）。
@@ -200,7 +204,8 @@ npx wrangler d1 time-travel info muse-gakuen
 1. 復元点を控える（上）。
 2. **マイグレーションを先に適用する**：`npm run db:remote`。
    コードを先に出すと、普段の操作は動くのに一部（退学・全削除など）だけが例外になる。
-3. main からデプロイする：`npm run deploy`。
+3. main からデプロイする：`npm run deploy`（先に `npm run deploy:check` で確かめられる）。
+   本番と main の不一致・未適用のマイグレーション・開校中のクラスがあると、スクリプトが止める。
 4. `curl https://muse-gakuen.6tn.workers.dev/api/health` を確かめる。
    - `version` が、デプロイしたコミット（`git rev-parse --short=12 HEAD`）で始まること
    - `db` が `ok` であること。`error`（503）なら、マイグレーションが足りない

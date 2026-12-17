@@ -4,11 +4,12 @@
 
 - **main ＝ 本番。** 本番へのデプロイは main のコミットからだけ行う。作業ブランチ・未 push の状態からデプロイしない。
 - **main へはプルリクエストからのマージだけで入れる。** 直接 push しない（`docs/` だけの変更も同じ）。マージ条件は `npm test` が通ること。
-- デプロイ前に、本番のコードが main（前回の `deploy-*` タグ）と一致することを確かめる。一致しなければ止まって原因を確かめる。
+- デプロイ前に、本番のコードが main と一致することを確かめる（`npm run check-live`）。一致しなければ止まって原因を確かめる。
 - D1 のテーブル変更は `migrations/` のファイルを main に入れてから適用する。本番で直接 CREATE/ALTER/DROP しない。
   番号は main の最新の次。重なったら後から入る側が付け直す。適用済みのファイルは書き換えない。
 - デプロイ後は `deploy-YYYYMMDD-HHMM` タグを付けて push する。
-- `scripts/deploy.mjs` は src/ を1ファイルに連結する。モジュールを足したら連結リストにも足す（`test/bundle.test.js` が検出する）。
+- デプロイの経路は `npm run deploy`（`scripts/release.mjs`）の1つだけ。`npx wrangler deploy` を直接は使わない。
+  先に `npm run deploy:check` で、本番と main の一致・未適用のマイグレーション・開校中のクラスを確かめられる。
 - **UI のある変更（public/ の LP や画面を返す API）は、ページを表示してスクリーンショットを撮り、目で見て動作を確認する。**
   `npx wrangler dev --local` で起動し、`npm run screenshot` で PC（1280幅）とスマートフォン（390幅）を撮る。
   壊れた画像・コンソールエラー・失敗したリクエストが0件であること、撮った画像で表示崩れがないことを確かめ、PR に確認結果を書く。

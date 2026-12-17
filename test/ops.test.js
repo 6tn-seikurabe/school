@@ -10,6 +10,7 @@ import worker from "../src/index.js";
 import { statusAlerts, SUSPEND_REASONS } from "../src/ops.js";
 import { NOTICES } from "../src/trial.js";
 import { classifySql } from "../scripts/sqlguard.mjs";
+import { normalizeBundle, tomlCrons } from "../scripts/live.mjs";
 import { createD1 } from "./d1.js";
 
 const makeEnv = (extra = {}) => ({ DB: createD1(), SESSION_SECRET: "test-session", ENROLL_SECRET: "test-enroll", CF_VERSION_METADATA: { id: "v-ops" }, GIT_COMMIT: "abcdef012345", ...extra });
@@ -309,5 +310,29 @@ test("#72 d1.mjs の見分け：読むだけ・書き換え・テーブル変更
 test("#72 Workers のログを保存する設定になっている", () => {
   const toml = readFileSync(new URL("../wrangler.toml", import.meta.url), "utf8");
   assert.match(toml, /\[observability\]\s*\nenabled = true/);
-  assert.ok(readFileSync(new URL("../scripts/deploy.mjs", import.meta.url), "utf8").includes("observability: { enabled: true }"));
+});
+
+test("#26 デプロイの経路は1つ（npm run deploy ＝ 確かめてから wrangler）。wrangler の版は固定する", () => {
+  const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+  assert.equal(pkg.scripts.deploy, "node scripts/release.mjs");
+  assert.match(pkg.devDependencies.wrangler, /^\d+\.\d+\.\d+$/, "版が動くと、同じコードでもまとめた結果が変わり、本番との比較がずれる");
+  const release = readFileSync(new URL("../scripts/release.mjs", import.meta.url), "utf8");
+  // 止まる条件が、デプロイより前にある
+  const at = (text) => { const i = release.indexOf(text); assert.ok(i >= 0, text); return i; };
+  const deployAt = at('wrangler(["deploy"');
+  for (const gate of ['git(["status", "--porcelain"])', '"origin/main"', '["test"]', "checkLive()", "pendingMigrations()", "openClasses()", "if (checkOnly)"]) {
+    assert.ok(at(gate) < deployAt, `${gate} はデプロイより前`);
+  }
+  assert.ok(release.includes("GIT_COMMIT:${commit}"));
+});
+
+test("#26 本番との比較：改行と書き出し名の違いだけなら同じ、コードが違えば違う", () => {
+  const a = 'var x = 1;\nif (!ok)\n  return 1;\nvar src_default = { fetch };\nexport { src_default as default };\n';
+  const b = 'var x = 1;\nif (!ok) return 1;\nvar index_default = { fetch };\nexport { index_default as default };\n';
+  assert.notEqual(a, b);
+  assert.equal(normalizeBundle(a), normalizeBundle(b));
+  assert.notEqual(normalizeBundle(a), normalizeBundle(b.replace("return 1", "return 2")));
+  assert.notEqual(normalizeBundle(a), normalizeBundle(b + "fetch('https://example.com');"));
+  assert.deepEqual(tomlCrons(), ["0 23 * * SUN,TUE,THU", "17 * * * *"]);
+  assert.deepEqual(tomlCrons("name = 'x'\n"), []);
 });

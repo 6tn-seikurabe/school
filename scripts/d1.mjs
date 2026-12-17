@@ -39,4 +39,4 @@ if (kind === "write") {
   console.error("本番 D1 を書き換えます:", sql);
 }
 const params = positional[1] ? JSON.parse(positional[1]) : [];
-console.log(JSON.stringify(d1Query(sql, params), null, 1));
+console.log(JSON.stringify(await d1Query(sql, params), null, 1));
