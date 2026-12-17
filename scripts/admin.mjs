@@ -5,8 +5,13 @@
 // ENROLL_SECRET はランダム生成して Worker Secret へ設定し、その場で招待コード
 // 発行に使って破棄する。値はファイル・コミット・標準出力に残さない。
 // 保管は不要: 次回発行時も再設定すればよい（既存の生徒・招待コードには影響しない）。
-// 招待コードの平文は標準出力に一度だけ表示される（報告への転記用）。
+// 招待コードの平文は標準出力に出さない（作業ログに残るため）。本人だけが読めるファイル（0600）に
+// 一度だけ書き出し、標準出力にはラベル・ID・期限とファイルの場所だけを出す。
+// 配り終えたらファイルを消すこと。出力先は --out で変えられる（リポジトリの外に置く）。
 import { randomBytes } from "node:crypto";
+import { writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { cfExecute, WORKER_NAME } from "./cf.mjs";
 
 const args = process.argv.slice(2);
@@ -58,7 +63,17 @@ async function issue(label) {
   }
   throw new Error("招待コード発行に失敗: " + label);
 }
+const outPath = resolve(opt("out", join(tmpdir(), `muse-invites-${Date.now()}.txt`)));
+if (outPath.startsWith(process.cwd() + "/")) {
+  console.error("--out はリポジトリの外を指定してください（招待コードをコミットしないため）");
+  process.exit(2);
+}
+const lines = [];
 for (const label of labels) {
   const d = await issue(label);
-  console.log(`${label}: ${d.invite_code} (id=${d.invite_code_id}, expires_at=${d.expires_at})`);
+  lines.push(`${label}\t${d.invite_code}\t${d.expires_at}`);
+  console.log(`${label}: 発行しました (id=${d.invite_code_id}, expires_at=${d.expires_at})`);
 }
+writeFileSync(outPath, lines.join("\n") + "\n", { mode: 0o600, flag: "wx" });
+console.log(`招待コード（${lines.length}件）を書き出しました: ${outPath}`);
+console.log("このファイルは本人だけが読めます。配り終えたら削除してください。");
